@@ -1,0 +1,30 @@
+{
+  "pluginmetadataversion": 2,
+  "name": "Magic Strings Namer",
+  "type": [
+    "helper"
+  ],
+  "api": [
+    "python3"
+  ],
+  "description": "Name functions from debug and log strings",
+  "longdescription": "Names unnamed functions (sub_401000, FUN_00401000, ...) from the debug and log strings they reference: assertion messages, log prefixes, C++ qualified names and compiler-generated signatures (__FUNCTION__, __PRETTY_FUNCTION__, __FUNCSIG__), Objective-C and Swift function names, __FILE__ paths and bare __func__ identifiers. Works in stripped binaries too: unnamed logging functions are recognised by how they are called, and the function-name argument of assertion APIs such as __assert_fail is told apart from the assertion expression.\n\nWorkflow: Plugins > Magic Strings > Preview function names shows every proposed rename with its score and evidence (changes nothing; addresses are clickable). Apply function names asks for confirmation and renames in one undo step, adding a comment and a tag that name the source string. Explain names for this function shows why a function was or was not named, including every string it references, and Apply name to this function renames just that one. Restore names from the last apply, or Restore all applied names, puts the old names back later.\n\nPure Python, no network access, no dependencies.",
+  "license": {
+    "name": "MIT",
+    "text": "MIT License\n\nCopyright (c) 2026 Kazuma Matsumoto\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.\n"
+  },
+  "platforms": [
+    "Darwin",
+    "Linux",
+    "Windows"
+  ],
+  "installinstructions": {
+    "Darwin": "Install via the Extension Manager (Plugins > Manage Extensions).",
+    "Linux": "Install via the Extension Manager (Plugins > Manage Extensions).",
+    "Windows": "Install via the Extension Manager (Plugins > Manage Extensions)."
+  },
+  "dependencies": {},
+  "version": "1.0.0",
+  "author": "Kazuma Matsumoto",
+  "minimumbinaryninjaversion": 10601
+}
