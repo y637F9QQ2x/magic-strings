@@ -43,6 +43,14 @@ class Endianness(enum.IntEnum):
     BigEndian = 1
 
 
+class SectionSemantics(enum.IntEnum):
+    DefaultSectionSemantics = 0
+    ReadOnlyCodeSectionSemantics = 1
+    ReadOnlyDataSectionSemantics = 2
+    ReadWriteDataSectionSemantics = 3
+    ExternalSectionSemantics = 4
+
+
 class SymbolType(enum.IntEnum):
     FunctionSymbol = 0
     ImportAddressSymbol = 1
@@ -956,6 +964,16 @@ class StringReference:
         return self._view
 
 
+class Section:
+    """A named address range: only ``name``, ``start``, ``end`` and ``semantics`` are modelled."""
+
+    def __init__(self, name: str, start: int, length: int, semantics: SectionSemantics) -> None:
+        self.name = name
+        self.start = start
+        self.end = start + length
+        self.semantics = semantics
+
+
 _METADATA_TYPES = (str, bytes, int, float, bool, list, dict, type(None))
 
 
@@ -996,6 +1014,7 @@ class BinaryView:
         self._code_refs: dict[int, list[tuple[int, int]]] = {}
         self._data_refs: dict[int, list[int]] = {}
         self._data_vars: dict[int, int] = {}
+        self._sections: list[Section] = []
         self._tag_types: dict[str, TagType] = {}
         self._metadata: dict[str, Any] = {}
         self._comments: dict[int, str] = {}
@@ -1057,6 +1076,16 @@ class BinaryView:
         width = size or self.address_size
         order = "big" if self.endianness == Endianness.BigEndian else "little"
         self.write(address, value.to_bytes(width, order))
+
+    # -- sections ----------------------------------------------------------
+
+    def add_user_section(
+        self, name: str, start: int, length: int, semantics: SectionSemantics = SectionSemantics.DefaultSectionSemantics
+    ) -> None:
+        self._sections.append(Section(name, start, length, semantics))
+
+    def get_sections_at(self, addr: int) -> list[Section]:
+        return [section for section in self._sections if section.start <= addr < section.end]
 
     def show_markdown_report(self, title: str, contents: str, plaintext: str = "") -> None:
         REPORTS.append({"kind": "markdown", "title": title, "contents": contents, "plaintext": plaintext, "view": self})

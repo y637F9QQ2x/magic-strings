@@ -102,6 +102,7 @@ def enum_members(module: str, name: str) -> dict[str, int]:
         "MessageBoxIcon",
         "MessageBoxButtonResult",
         "SettingsScope",
+        "SectionSemantics",
     ],
 )
 def test_enum_values_match(name):
@@ -305,6 +306,8 @@ def test_mlil_operands():
         ("show_markdown_report", ["title", "contents", "plaintext"]),
         ("read_pointer", ["address", "size"]),
         ("get_symbols_by_name", ["name", "namespace"]),
+        ("get_sections_at", ["addr"]),
+        ("add_user_section", ["name", "start", "length", "semantics"]),
     ],
 )
 def test_more_binary_view_signatures(method, expected):
@@ -312,6 +315,12 @@ def test_more_binary_view_signatures(method, expected):
     real = params(functions(view.body, method)[0])
     assert real[: len(expected)] == expected
     same_prefix(expected, getattr(fake.BinaryView, method))
+
+
+def test_section_semantics_property():
+    section = cls("binaryview.py", "Section")
+    assert functions(section.body, "semantics")
+    assert fake.Section("x", 0x1000, 0x10, fake.SectionSemantics.ReadOnlyCodeSectionSemantics).semantics == 1
 
 
 def test_binary_view_address_size_property():

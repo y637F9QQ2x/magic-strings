@@ -161,6 +161,15 @@ def _pointer_size(bv: Any) -> int:
     return 8
 
 
+def _in_code_section(bv: Any, address: int) -> bool:
+    """Whether ``address`` lies in a code section: bytes there are instructions, not strings."""
+    try:
+        code = bn.SectionSemantics.ReadOnlyCodeSectionSemantics
+        return any(section.semantics == code for section in bv.get_sections_at(address))
+    except Exception:
+        return False
+
+
 def _read_uint(bv: Any, address: int, size: int, big_endian: bool) -> Optional[int]:
     if not is_address(address):
         return None
@@ -728,6 +737,8 @@ def collect(
             length = int(ref.length)
         except Exception:
             continue
+        if _in_code_section(bv, start):
+            continue
         named = classify_for_naming(text, options, complete=complete) is not None
         targets = _reference_targets(bv, start, length)
         for target, sources in sorted(targets.items()):
@@ -906,7 +917,7 @@ def function_strings(bv: Any, function: Any, options: NamingOptions, plan: Namin
         if address in found:
             return
         ref = index.containing(address)
-        if ref is None:
+        if ref is None or _in_code_section(bv, address):
             return
         decoded = read_string(
             bv, ref, options.max_string_length, big_endian=big_endian, at=None if address == ref.start else address

@@ -214,6 +214,29 @@ def test_collect_reports_bad_extra_log_functions():
     assert data.warnings and "longer than" in data.warnings[0]
 
 
+def test_strings_in_code_sections_give_no_names(monkeypatch):
+    # Instruction bytes that happen to decode as text ("fD95" inside PrintHeaderFooter of
+    # notepad.exe) are not strings: they neither name the function nor show up in Explain.
+    bv = make_view()
+    bv.add_user_section(".text", 0x401000, 0x1000, bn.SectionSemantics.ReadOnlyCodeSectionSemantics)
+    bv.add_user_section(".rdata", 0x403000, 0x1000, bn.SectionSemantics.ReadOnlyDataSectionSemantics)
+    function = bv.create_function(PARSE)
+    for offset, address in ((0x53, 0x4011A7), (0x75, 0x4011F0), (0xB8, 0x401282)):
+        add_ref_string(bv, function, address, "fD95", offset=offset)
+    data = adapter.collect(bv, OPTIONS)
+    assert data.strings == [] and data.strings_total == 3
+    plan = plan_for(bv)
+    assert plan.actions == () and plan.candidates == ()
+    assert adapter.function_strings(bv, function, OPTIONS, plan) == []
+    # The same text in a data section still names the function.
+    add_ref_string(bv, function, S_PARSE, "parse_header: bad magic", offset=0x20)
+    assert [action.new_name for action in plan_for(bv).actions] == ["parse_header"]
+    assert [item.text for item in adapter.function_strings(bv, function, OPTIONS, plan_for(bv))] == ["parse_header: bad magic"]
+    # A view whose sections cannot be listed keeps every string.
+    monkeypatch.setattr(bv, "get_sections_at", lambda addr: (_ for _ in ()).throw(RuntimeError("no sections")))
+    assert len(adapter.collect(bv, OPTIONS).strings) == 4
+
+
 # --------------------------------------------------------------------------
 # Log call detection
 # --------------------------------------------------------------------------
