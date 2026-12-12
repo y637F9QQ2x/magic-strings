@@ -63,6 +63,10 @@ _BUSY: set[object] = set()
 #: Most recent plan per view, reused by Apply, Explain and "Apply name to this function".
 _PLANS: dict[object, _CachedPlan] = {}
 MAX_CACHED_PLANS = 8
+#: Evidence items kept in all cached plans together (the engine's per-run budget, so one
+#: plan always fits); older plans are dropped first. The Python API reports no view closing,
+#: so the cache is bounded by size.
+MAX_CACHED_EVIDENCE = 4_000_000
 
 
 @dataclass(frozen=True)
@@ -72,6 +76,12 @@ class _CachedPlan:
     plan: NamingPlan
     created: float
     origin: str
+    #: Evidence items held by ``plan`` (computed once when it is cached).
+    weight: int = 0
+
+
+def _plan_weight(plan: NamingPlan) -> int:
+    return sum(len(candidate.evidence) for candidate in plan.candidates)
 
 
 def _log(level: str, message: str) -> None:
@@ -162,7 +172,18 @@ def _remember(bv: Any, options: NamingOptions, plan: NamingPlan, origin: str) ->
             _PLANS.pop(next(iter(_PLANS)), None)
         except (RuntimeError, StopIteration):
             break
-    _PLANS[key] = _CachedPlan(options, _token(bv), plan, time.time(), origin)
+    _PLANS[key] = _CachedPlan(options, _token(bv), plan, time.time(), origin, _plan_weight(plan))
+    # Then the oldest other plans go while the cached evidence is over budget; the new one stays.
+    while True:
+        try:
+            if sum(entry.weight for entry in list(_PLANS.values())) <= MAX_CACHED_EVIDENCE:
+                break
+            oldest = next((other for other in list(_PLANS) if other != key), None)
+        except RuntimeError:
+            break
+        if oldest is None:
+            break
+        _PLANS.pop(oldest, None)
 
 
 def _forget(bv: Any) -> None:
@@ -602,7 +623,8 @@ def _register_settings() -> None:
     settings = bn.Settings()
     settings.register_group(config.SETTINGS_GROUP, config.SETTINGS_GROUP_TITLE)
     for key in config.SETTINGS_SCHEMA:
-        if not settings.register_setting(key, config.setting_properties(key)):
+        # A key that is already registered (the extension loaded twice in one process) also answers False.
+        if not settings.register_setting(key, config.setting_properties(key)) and not settings.contains(key):
             _log("warn", f"setting {key} was rejected by Binary Ninja; its default will be used")
 
 

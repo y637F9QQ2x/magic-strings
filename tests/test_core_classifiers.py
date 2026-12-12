@@ -36,12 +36,12 @@ ASSERT_POSITIVE = [
     ("ASSERT(len > 0) failed in parse_header: oops", "parse_header"),
     ("assertion 'ptr != NULL' failed in Net::Socket::send", "Net::Socket::send"),
     ("assertion violated in parse_header()", "parse_header"),
-    # FreeBSD/macOS libc __assert(): "Assertion failed: (%s), function %s, file %s, line %d."
+    # FreeBSD/macOS libc __assert() message: Assertion failed: (<expr>), function <func>, file <file>, line <n>.
     ("Assertion failed: (n > 0), function parse_header, file src/parse.c, line 9.", "parse_header"),
-    # glibc __assert_fail(): "%s%s%s:%u: %s%sAssertion `%s' failed."
+    # glibc __assert_fail() message: <program>: <file>:<line>: <func>: Assertion `<expr>' failed.
     ("prog: src/parse.c:12: parse_header: Assertion `n > 0' failed.", "parse_header"),
     ("parse_header: Assertion `n > 0' failed.", "parse_header"),
-    # GLib g_return_if_fail_warning(): "%s: assertion '%s' failed"
+    # GLib g_return_if_fail_warning() message: <func>: assertion '<expr>' failed
     ("parse_header: assertion 'buf != NULL' failed", "parse_header"),
     ("parse_header(): assertion failed", "parse_header"),
     ("parse_header: assertion failure in block 3", "parse_header"),

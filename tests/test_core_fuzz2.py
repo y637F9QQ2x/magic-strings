@@ -124,7 +124,7 @@ def test_fuzz_analyze_calls():
     texts.update({0x900: "parse_header", 0x910: "%s: bad magic", 0x920: "is_ready"})
     pointers = list(texts) + [None, 1, 5, 0x5555]
     names = ["printf", "__assert_fail", "sub_9000", "log_error", "debug_dump", "", "g_return_if_fail_warning"]
-    for _ in range(ITERATIONS // 10):
+    for _ in range(ITERATIONS):
         sites = []
         for _ in range(rng.randint(0, 40)):
             callee = rng.choice([None, 0x9000, 0x9100, 0x9200])

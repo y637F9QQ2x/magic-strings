@@ -138,7 +138,7 @@ def test_failures_are_logged_not_raised(registered, monkeypatch):
 def test_setting_warnings_are_logged(registered):
     bn.Settings().set_double(config.KEY_THRESHOLD, 3.0)
     registered[plugin.CMD_PREVIEW]["action"](sample_view())
-    assert ("warn", "[Magic Strings] magicStrings.threshold: clamped to 1.0") in bn.LOG
+    assert ("warn", "[Magic Strings] magic_strings.threshold: clamped to 1.0") in bn.LOG
     assert "No function qualifies" in bn.REPORTS[-1]["plaintext"]
 
 

@@ -16,7 +16,7 @@ from magic_strings.core.models import (
     StringRecord,
 )
 from magic_strings.core.resolver import RenameAction
-from magic_strings.core.scorer import ScoreWeights
+from magic_strings.core.scorer import MAX_EVIDENCE_STRINGS, ScoreWeights, score_candidate
 
 F1, F2, F3, F4, F5 = 0x1000, 0x2000, 0x3000, 0x4000, 0x5000
 
@@ -141,6 +141,74 @@ def test_pair_cap(monkeypatch):
     strings = [StringRecord(0x9000, "parse_header: bad magic", (F1, F2, F3))]
     plan = plan_names(strings)
     assert plan.truncated and len(plan.candidates) == 2
+
+
+def test_evidence_per_candidate_is_capped_without_changing_the_score():
+    strings = [StringRecord(0x10000 + index * 16, "parse_header", (F1,)) for index in range(5000)]
+    plan = plan_names(strings, [placeholder(F1)])
+    candidate = plan.candidate(F1, "parse_header")
+    assert candidate is not None and len(candidate.evidence) == MAX_EVIDENCE_STRINGS == 4096
+    assert [item.string_address for item in candidate.evidence] == [0x10000 + index * 16 for index in range(4096)]
+    everything = {record.address: record.ref_functions for record in strings}
+    confidence = candidate.evidence[0].confidence
+    expected = score_candidate(
+        "parse_header",
+        F1,
+        everything,
+        confidence={address: confidence for address in everything},
+        kinds={address: candidate.evidence[0].kind for address in everything},
+    )
+    assert candidate.score == expected
+    assert not plan.truncated  # the dropped items could not change anything
+
+
+def test_total_evidence_budget(monkeypatch):
+    monkeypatch.setattr(engine, "MAX_EVIDENCE", 5)
+    strings = [StringRecord(0x9000 + index * 16, f"func_{index}: oops", (F1 + index, F2)) for index in range(6)]
+    plan = plan_names(strings)
+    assert plan.truncated
+    assert 0 < sum(len(candidate.evidence) for candidate in plan.candidates) <= 5
+
+
+def test_plans_under_the_limits_do_not_depend_on_them(monkeypatch):
+    rng = random.Random(42)
+    texts = ["parse_header: bad", "read_block", "{}: failed", "[{}] oops", "/src/{}.c", "Net::Socket::send", "init"]
+    words = ["alpha_beta", "gamma_delta", "parse_header", "read_block"]
+    for _ in range(40):
+        strings = []
+        for index in range(rng.randint(1, 60)):
+            refs = tuple(rng.sample([F1, F2, F3, F4, F5], rng.randint(1, 3)))
+            logs = tuple(f for f in refs if rng.random() < 0.3)
+            strings.append(StringRecord(0x9000 + index * 16, rng.choice(texts).format(rng.choice(words)), refs, logs))
+        functions = [placeholder(F1), placeholder(F2), placeholder(F3), FunctionRecord(F4, "main"), placeholder(F5)]
+        limited = plan_names(strings, functions)
+        monkeypatch.setattr(engine, "MAX_EVIDENCE", 1 << 40)
+        monkeypatch.setattr(engine, "MAX_EVIDENCE_STRINGS", 1 << 40)
+        unlimited = plan_names(strings, functions)
+        monkeypatch.undo()
+        assert limited == unlimited
+
+
+def test_cancellation_while_scoring_and_before_resolving():
+    strings = [StringRecord(0x9000, "parse_header: bad magic", (F1,))]
+    calls = []
+
+    def cancel_on(call):
+        def should_cancel():
+            calls.append(1)
+            return len(calls) == call
+
+        return should_cancel
+
+    # One poll for the strings, one for the single scored pair, one before the resolver.
+    for call in (2, 3):
+        calls.clear()
+        plan = plan_names(strings, [placeholder(F1)], should_cancel=cancel_on(call))
+        assert plan.cancelled and plan.actions == () and plan.candidates == () and len(calls) == call
+        assert plan.strings_scanned == 1 and plan.strings_used == 1
+    calls.clear()
+    assert renames(plan_names(strings, [placeholder(F1)], should_cancel=cancel_on(4))) == {F1: "parse_header"}
+    assert len(calls) == 3
 
 
 def test_duplicate_string_addresses_keep_the_first_record():

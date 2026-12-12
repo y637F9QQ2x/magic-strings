@@ -1,10 +1,16 @@
-"""Settings schema (plain data) and conversion of raw setting values to :class:`NamingOptions`."""
+"""Settings schema (plain data) and conversion of raw setting values to :class:`NamingOptions`.
+
+The settings live in the group ``magic_strings`` (keys ``magic_strings.<name>``).
+The first release used the group ``magicStrings``: every setting declares its
+old key in the ``"aliases"`` property, Binary Ninja's own mechanism for renamed
+settings, so values saved under the old keys keep applying.
+"""
 
 from __future__ import annotations
 
 import json
 import math
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from types import MappingProxyType
 from typing import Any
 
@@ -43,17 +49,22 @@ __all__ = [
     "KEY_NAME_LOG_FACTOR",
     "KEY_THRESHOLD",
     "KIND_DESCRIPTIONS",
+    "LEGACY_KEYS",
+    "LEGACY_SETTINGS_GROUP",
     "WEIGHT_FIELDS",
     "SETTINGS_GROUP",
     "SETTINGS_GROUP_TITLE",
     "SETTINGS_SCHEMA",
     "SETTING_READERS",
+    "legacy_key",
     "options_from_values",
     "setting_properties",
 ]
 
-SETTINGS_GROUP = "magicStrings"
+SETTINGS_GROUP = "magic_strings"
 SETTINGS_GROUP_TITLE = "Magic Strings"
+#: The group the first release registered its settings in.
+LEGACY_SETTINGS_GROUP = "magicStrings"
 
 KEY_THRESHOLD = SETTINGS_GROUP + ".threshold"
 KEY_KINDS = SETTINGS_GROUP + ".kinds"
@@ -85,7 +96,23 @@ KIND_DESCRIPTIONS: tuple[str, ...] = (
 #: ``options_from_values`` arguments that become :class:`ScoreWeights` fields.
 WEIGHT_FIELDS: tuple[str, ...] = ("name_log_factor", "message_log_factor")
 
-SETTINGS_SCHEMA = MappingProxyType(
+
+def legacy_key(key: str) -> str:
+    """The key the first release used for setting ``key`` (``magic_strings.x`` -> ``magicStrings.x``)."""
+    group, dot, name = key.partition(".")
+    if group != SETTINGS_GROUP or not dot or not name:
+        raise ValueError(f"not a {SETTINGS_GROUP} setting key: {key!r}")
+    return LEGACY_SETTINGS_GROUP + "." + name
+
+
+def _with_aliases(entries: Mapping[str, Mapping[str, Any]]) -> Mapping[str, Mapping[str, Any]]:
+    """Read-only schema in which each setting names its old key as an alias."""
+    return MappingProxyType(
+        {key: MappingProxyType({**properties, "aliases": (legacy_key(key),)}) for key, properties in entries.items()}
+    )
+
+
+SETTINGS_SCHEMA = _with_aliases(
     {
         KEY_THRESHOLD: MappingProxyType(
             {
@@ -261,6 +288,9 @@ SETTINGS_SCHEMA = MappingProxyType(
         ),
     }
 )
+
+#: Current key -> the key the first release used for the same setting.
+LEGACY_KEYS: Mapping[str, str] = MappingProxyType({key: legacy_key(key) for key in SETTINGS_SCHEMA})
 
 #: ``(setting key, Settings getter, NamingOptions field)`` for every setting.
 SETTING_READERS: tuple[tuple[str, str, str], ...] = (

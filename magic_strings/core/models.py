@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 from typing import Optional
 
 from .checks import is_address as _is_address
@@ -254,6 +255,12 @@ class NamingPlan:
     current name of every function that has a candidate. ``renamed`` lists
     the ``(address, new_name)`` renames applied from this plan since it was
     computed (see :meth:`after_renames`).
+
+    The lookups (:meth:`candidate`, :meth:`action_for`, :meth:`name_of`,
+    :meth:`candidates_for`, :meth:`rejections_for`, :meth:`renamed_name`)
+    use indexes built on first use, so a report or an apply over a large plan
+    stays linear. They are not fields: equality, hashing and ``replace()``
+    (which builds a new plan with fresh indexes) are unaffected.
     """
 
     actions: tuple[RenameAction, ...] = ()
@@ -294,37 +301,94 @@ class NamingPlan:
             renamed=self.renamed + tuple(sorted(done.items())),
         )
 
+    # Indexes (first match wins, as in a scan in order). cached_property stores them in the
+    # instance __dict__, which a frozen dataclass without slots allows.
+
+    @cached_property
+    def _candidate_index(self) -> dict[tuple[int, str], Candidate]:
+        index: dict[tuple[int, str], Candidate] = {}
+        for candidate in self.candidates:
+            index.setdefault((candidate.address, candidate.name), candidate)
+        return index
+
+    @cached_property
+    def _action_index(self) -> dict[int, RenameAction]:
+        index: dict[int, RenameAction] = {}
+        for action in self.actions:
+            index.setdefault(action.address, action)
+        return index
+
+    @cached_property
+    def _name_index(self) -> dict[int, str]:
+        index: dict[int, str] = {}
+        for start, name in self.function_names:
+            index.setdefault(start, name)
+        for action in self.actions:
+            if action.old_name is not None:
+                index.setdefault(action.address, action.old_name)
+        return index
+
+    @cached_property
+    def _candidates_by_address(self) -> dict[int, tuple[Candidate, ...]]:
+        grouped: dict[int, list[Candidate]] = {}
+        for candidate in self.candidates:
+            grouped.setdefault(candidate.address, []).append(candidate)
+        return {
+            address: tuple(sorted(found, key=lambda candidate: (-candidate.score, candidate.name)))
+            for address, found in grouped.items()
+        }
+
+    @cached_property
+    def _rejections_by_address(self) -> dict[Optional[int], tuple[Rejection, ...]]:
+        grouped: dict[Optional[int], list[Rejection]] = {}
+        for item in self.rejected:
+            grouped.setdefault(item.address, []).append(item)
+        return {address: tuple(found) for address, found in grouped.items()}
+
+    @cached_property
+    def _renamed_index(self) -> dict[int, str]:
+        return dict(self.renamed)  # the last rename of a function wins
+
     def name_of(self, address: Optional[int]) -> str:
         """Current name of the function at ``address`` (``""`` when unknown)."""
         if address is None:
             return ""
-        for start, name in self.function_names:
-            if start == address:
-                return name
-        for action in self.actions:
-            if action.address == address and action.old_name is not None:
-                return action.old_name
-        return ""
+        try:
+            return self._name_index.get(address, "")
+        except TypeError:  # unhashable: matches nothing
+            return ""
 
     def action_for(self, address: int) -> Optional[RenameAction]:
-        for action in self.actions:
-            if action.address == address:
-                return action
-        return None
+        try:
+            return self._action_index.get(address)
+        except TypeError:
+            return None
 
     def candidates_for(self, address: int) -> tuple[Candidate, ...]:
-        found = [candidate for candidate in self.candidates if candidate.address == address]
-        found.sort(key=lambda candidate: (-candidate.score, candidate.name))
-        return tuple(found)
+        """The candidates for the function at ``address``, highest score first (then by name)."""
+        try:
+            return self._candidates_by_address.get(address, ())
+        except TypeError:
+            return ()
 
     def candidate(self, address: int, name: str) -> Optional[Candidate]:
-        for candidate in self.candidates:
-            if candidate.address == address and candidate.name == name:
-                return candidate
-        return None
+        try:
+            return self._candidate_index.get((address, name))
+        except TypeError:
+            return None
 
     def rejections_for(self, address: int) -> tuple[Rejection, ...]:
-        return tuple(item for item in self.rejected if item.address == address)
+        try:
+            return self._rejections_by_address.get(address, ())
+        except TypeError:
+            return ()
+
+    def renamed_name(self, address: Optional[int]) -> Optional[str]:
+        """The name the function at ``address`` was renamed to from this plan (None when it was not)."""
+        try:
+            return self._renamed_index.get(address)  # type: ignore[arg-type]
+        except TypeError:
+            return None
 
     def rejection_counts(self) -> dict[str, int]:
         counts: dict[str, int] = {}

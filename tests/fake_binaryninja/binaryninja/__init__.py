@@ -288,6 +288,10 @@ class Settings:
                 return False
         if kind == "array" and default is not None and not all(isinstance(item, str) for item in default):
             return False
+        # "aliases": deprecated keys of a renamed setting (an array of strings).
+        aliases = props.get("aliases", [])
+        if not isinstance(aliases, list) or not all(isinstance(item, str) and item and item != key for item in aliases):
+            return False
         # Binary Ninja's array settings are typed by "elementType"; this extension's arrays hold strings.
         if kind == "array" and props.get("elementType") != "string":
             return False
@@ -315,7 +319,13 @@ class Settings:
         if key not in Settings.schema:
             # Like the core: an unknown key reads as the type's zero value.
             return zero
-        value = Settings.values.get(key, Settings.schema[key].get("default"))
+        value = Settings.schema[key].get("default")
+        # ``values`` models the stored settings (settings.json), which may still hold a
+        # value saved under a deprecated key listed in "aliases"; the key itself wins.
+        for stored in [key, *Settings.schema[key].get("aliases", [])]:
+            if stored in Settings.values:
+                value = Settings.values[stored]
+                break
         if not isinstance(value, expected):
             raise TypeError(f"setting {key} has type {type(value).__name__}")
         return value

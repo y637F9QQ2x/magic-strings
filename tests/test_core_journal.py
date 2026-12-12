@@ -11,6 +11,7 @@ from magic_strings.core.journal import (
     JOURNAL_VERSION,
     Journal,
     JournalEntry,
+    NewerJournalError,
     dump_journal,
     parse_journal,
 )
@@ -229,3 +230,63 @@ def test_journal_type_checks():
         Journal(("not an entry",))  # type: ignore[arg-type]
     with pytest.raises(TypeError):
         dump_journal("x")  # type: ignore[arg-type]
+
+
+# --------------------------------------------------------------------------
+# The writer keeps the reader's limits
+# --------------------------------------------------------------------------
+
+
+def cjk_entry(index: int, chars: int = 1000) -> JournalEntry:
+    # Each CJK character takes six bytes in the ASCII-only dump ("日").
+    return JournalEntry(0x400000 + index * 16, f"sub_{0x400000 + index * 16:x}", f"name_{index}", 0.5, 1, "日" * chars)
+
+
+def test_with_entries_keeps_the_journal_readable_with_non_ascii_comments():
+    entries = [cjk_entry(index) for index in range(3000)]
+    assert len(dump_journal(Journal(tuple(entries)))) > journal_module.MAX_JOURNAL_BYTES  # would be unreadable
+    journal, dropped = Journal().with_entries(entries)
+    text = dump_journal(journal)
+    assert len(text) <= journal_module.MAX_JOURNAL_BYTES
+    assert parse_journal(text) == journal
+    assert dropped > 0 and len(journal) == len(entries) - dropped
+    assert journal.entries == tuple(entries[dropped:])  # the newest entries are kept
+
+
+def test_with_entries_drops_exactly_the_oldest_entries_that_do_not_fit(monkeypatch):
+    monkeypatch.setattr(journal_module, "MAX_JOURNAL_BYTES", 4096)
+    old = Journal(tuple(cjk_entry(index, 40 + index) for index in range(10)))
+    new = [cjk_entry(100 + index, 30) for index in range(3)]
+    journal, dropped = old.with_entries(new)
+    combined = old.entries + tuple(new)
+    assert 0 < dropped < len(combined)
+    assert journal.entries == combined[dropped:]
+    assert len(dump_journal(journal)) <= 4096
+    # Keeping one more (older) entry would not fit: nothing was dropped needlessly.
+    assert len(dump_journal(Journal(combined[dropped - 1 :]))) > 4096
+    # The size estimate is exactly the dump's length: the empty document, each entry and the commas.
+    empty = len(dump_journal(Journal()))
+    sizes = [len(journal_module._entry_json(entry)) for entry in journal.entries]
+    assert len(dump_journal(journal)) == empty + sum(sizes) + len(sizes) - 1
+
+
+def test_with_entries_within_both_limits_drops_nothing(monkeypatch):
+    entries = [cjk_entry(index, 10) for index in range(5)]
+    assert Journal().with_entries(entries) == (Journal(tuple(entries)), 0)
+    monkeypatch.setattr(journal_module, "MAX_JOURNAL_BYTES", len(dump_journal(Journal(tuple(entries)))))
+    assert Journal().with_entries(entries) == (Journal(tuple(entries)), 0)  # exactly at the limit
+    monkeypatch.setattr(journal_module, "MAX_JOURNAL_BYTES", 10)  # not even the empty document fits
+    assert Journal().with_entries(entries) == (Journal(), 5)
+
+
+def test_a_journal_from_a_newer_version_is_recognised():
+    with pytest.raises(NewerJournalError, match="unsupported journal version 2"):
+        parse_journal(document(version=2))
+    # A newer version may change the layout; it is still recognised as newer, not as damaged.
+    with pytest.raises(NewerJournalError):
+        parse_journal('{"format":"magic-strings-journal","version":3,"items":{"a":1}}')
+    assert issubclass(NewerJournalError, ParseError)
+    for text in (document(version=0), document(version=-1), document(version=True), document(format="other", version=2)):
+        with pytest.raises(ParseError) as caught:
+            parse_journal(text)
+        assert not isinstance(caught.value, NewerJournalError)

@@ -10,6 +10,13 @@ Every proposal comes with a score and the strings behind it. Nothing is renamed
 until you confirm the apply command, all renames of a run form a single undo
 step, and the extension keeps a journal so it can restore the old names later.
 
+## Installation
+
+Install it from the Extension Manager (`Plugins > Manage Extensions`), or
+clone (or copy) this repository into the Binary Ninja user plugins folder
+(`Plugins > Open Plugin Folder...`) and restart Binary Ninja. It needs Binary
+Ninja build 10601 or later with Python 3 and no other packages.
+
 ## Typical workflow
 
 1. **Preview** (`Plugins > Magic Strings > Preview function names`). Nothing
@@ -37,8 +44,9 @@ step, and the extension keeps a journal so it can restore the old names later.
 4. **Go back** with Edit > Undo (one step per apply), or later with
    `Restore names from the last apply` / `Restore all applied names`.
 
-The journal of applied renames, the function comments and the tags are stored
-in the analysis database: they persist only once you save the `.bndb`.
+The journal of applied renames (view metadata `magic_strings.state`, versioned
+JSON), the function comments and the tags are stored in the analysis database:
+they persist only once you save the `.bndb`.
 
 ## Commands
 
@@ -259,43 +267,104 @@ than one supporting string (or a log call) to be used.
 
 ## Settings
 
-| Setting | Default | Meaning |
-|---|---|---|
-| `magicStrings.threshold` | 0.5 | Minimum score for a rename. |
-| `magicStrings.kinds` | all five | String kinds used as name sources (a checklist). |
-| `magicStrings.keepScope` | true | Keep `::` in C++ names; when off, join the parts with `_`. |
-| `magicStrings.detectLogCalls` | true | Look at the call sites for strings passed to logging and assertion functions. |
-| `magicStrings.extraLogFunctions` | empty | More logging function names; `*` and `?` wildcards allowed, case-insensitive. |
-| `magicStrings.inferLogFunctions` | true | Recognise unnamed logging functions by how they are called. |
-| `magicStrings.followDataRefs` | true | Credit name strings referenced only from data to the functions that reference the structure. |
-| `magicStrings.addComments` | true | Add a function comment naming the source string (only when the function has no comment). |
-| `magicStrings.addTags` | true | Add a `Magic Strings` function tag to renamed functions. |
-| `magicStrings.maxStrings` | 200000 | Strings examined, in address order. |
-| `magicStrings.maxStringLength` | 1024 | Characters read per string; longer strings are only matched by their start. |
-| `magicStrings.maxRefsPerString` | 64 | Strings referenced by more functions than this are ignored. |
-| `magicStrings.maxNameLength` | 128 | Longest name given to a function (8 to 256). |
-| `magicStrings.margin` | 0.05 | Competing-name margin (0 disables the rule). |
-| `magicStrings.maxClaimants` | 2 | Functions that may claim one name before it counts as a module tag. |
-| `magicStrings.nameLogFactor` | 1.6 | Score factor for name strings passed to logging functions. |
-| `magicStrings.messageLogFactor` | 1.15 | Score factor for message strings passed to logging functions. |
+The settings are in the `Magic Strings` group of the Settings window (keys
+`magic_strings.*`).
+
+| Setting | Title | Default | Meaning |
+|---|---|---|---|
+| `magic_strings.threshold` | Minimum score | 0.5 | Minimum score for a rename. |
+| `magic_strings.kinds` | String kinds | all five | String kinds used as name sources (a checklist). |
+| `magic_strings.keepScope` | Keep C++ scopes | true | Keep `::` in C++ names; when off, join the parts with `_`. |
+| `magic_strings.detectLogCalls` | Detect strings passed to log functions | true | Look at the call sites for strings passed to logging and assertion functions. |
+| `magic_strings.extraLogFunctions` | Additional log functions | empty | More logging function names; `*` and `?` wildcards allowed, case-insensitive. |
+| `magic_strings.inferLogFunctions` | Recognise unnamed log functions | true | Recognise unnamed logging functions by how they are called. |
+| `magic_strings.followDataRefs` | Follow strings through data | true | Credit name strings referenced only from data to the functions that reference the structure. |
+| `magic_strings.addComments` | Comment renamed functions | true | Add a function comment naming the source string (only when the function has no comment). |
+| `magic_strings.addTags` | Tag renamed functions | true | Add a `Magic Strings` function tag to renamed functions. |
+| `magic_strings.maxStrings` | Maximum strings | 200000 | Strings examined, in address order. |
+| `magic_strings.maxStringLength` | Maximum string length | 1024 | Characters read per string; longer strings are only matched by their start. |
+| `magic_strings.maxRefsPerString` | Maximum functions per string | 64 | Strings referenced by more functions than this are ignored. |
+| `magic_strings.maxNameLength` | Maximum name length | 128 | Longest name given to a function (8 to 256). |
+| `magic_strings.margin` | Competing-name margin | 0.05 | Competing-name margin (0 disables the rule). |
+| `magic_strings.maxClaimants` | Maximum functions per name | 2 | Functions that may claim one name before it counts as a module tag. |
+| `magic_strings.nameLogFactor` | Log-call bonus for names | 1.6 | Score factor for name strings passed to logging functions. |
+| `magic_strings.messageLogFactor` | Log-call bonus for messages | 1.15 | Score factor for message strings passed to logging functions. |
 
 Invalid setting values fall back to their defaults (or are clamped) with a
 warning in the log.
 
-## Limits and safety
+The first release used the keys `magicStrings.*` (same names after the dot)
+and stored the journal under `magicStrings.journal`. Both carry over:
 
+* Each setting lists its old key in its `aliases` property, which Binary
+  Ninja's settings schema defines for deprecated setting keys (Binary Ninja's
+  own renamed settings use it the same way), so values saved under the old
+  keys keep applying, and Binary Ninja saves them under the new keys the next
+  time it writes its settings file. If only the old key is registered (a copy
+  of the first release loaded at the same time), that key is read instead.
+* A journal stored under `magicStrings.journal` is still found by the Restore
+  commands. The next Apply or Restore writes it to `magic_strings.state` and
+  removes the old key in the same undo step.
+
+## Limitations
+
+* Names are proposed by heuristics: review the Preview (and the Explain
+  report) before applying. Only functions with an automatic placeholder name
+  are ever renamed.
+* Only strings that Binary Ninja's string analysis found are examined.
+* Argument values come from Binary Ninja's dataflow; a string pointer that
+  is computed at run time is not seen.
 * Strings referenced by more than `maxRefsPerString` functions are ignored.
 * Data structures are followed one or two pointer levels deep, at most 16
   data references per string.
 * At most 4096 call sites per function and 2,000,000 per run are examined.
+
+### Safety
+
 * All string content shown in reports is escaped, so a crafted string cannot
   inject Markdown links, images or HTML into the report window; the only links
   are the address links the extension builds itself.
 * String decoding, the journal parser and every other core parser are
   bounds-checked and size-capped and raise only their own `ParseError` on bad
-  input; the classifiers use anchored, linear-time patterns and look at most at
+  input; the classifiers use bounded, linear-time patterns and look at most at
   the first 4096 characters of a string.
 * No network access, no subprocesses, no telemetry.
+
+## Prior art
+
+Naming functions after the debug and log strings they reference is a
+well-established technique, and this extension owes the idea to the people
+who developed and shared it:
+
+* [IDAMagicStrings](https://github.com/joxeankoret/idamagicstrings) by Joxean
+  Koret (AGPL-3.0), an IDA Python plugin that extracts information from
+  string constants: it guesses function names from the strings a function
+  references, relates functions to the source files named in strings, and
+  renames functions from either. Magic Strings Namer was inspired by it, and
+  its name follows that project's.
+* [autoutils](https://github.com/404d/autoutils) by 404d (no license is stated
+  in its repository), a Binary Ninja plugin whose "Discover caller names by
+  call parameters" action renames the callers of a logging function from the
+  name argument they pass to it.
+* Many IDAPython, Ghidra and radare2 scripts shared by reverse engineers
+  rename functions from the arguments of logging and assertion calls in the
+  same spirit.
+
+Sincere thanks to these authors for sharing their work. Magic Strings Namer
+is a modest, independent helper that covers part of the same ground inside
+Binary Ninja. Its own contribution is limited to fitting the idea into
+Binary Ninja's analysis: a score per candidate with conflict resolution
+between functions, a look at the argument position a string is passed in to
+logging and assertion calls (including unnamed loggers recognised by how
+they are called), references into strings and through data structures, and
+one undo step per apply with a journal for restoring the old names.
+
+No code from these projects is used; this implementation follows the public
+documentation of the C and C++ predefined identifiers (`__func__`,
+`__FUNCTION__`, `__PRETTY_FUNCTION__`, `__FUNCSIG__`), of the assertion and
+logging functions it recognises, and of the Binary Ninja Python API. This
+extension is not affiliated with or endorsed by these projects or their
+authors.
 
 ## Layout
 
@@ -306,24 +375,37 @@ warning in the log.
   names from a `BinaryView`; applies and restores renames.
 * `magic_strings/plugin.py`: settings registration and commands.
 
-## Testing
+## Development
+
+The tests run exactly as CI runs them (Python 3.10 to 3.13; the core needs at
+least 90% line and branch coverage):
 
 ```
-python -m pytest
+python -m pip install pytest "coverage[toml]"
+python -m coverage run -m pytest tests/ -v
+python -m coverage report
 ```
 
 The tests run against a fake Binary Ninja API (`tests/fake_binaryninja`); no
 Binary Ninja installation is needed. `tests/test_api_conformance.py` checks the
 fake's signatures and enum values against the real Python bindings when an
-installation is found (it is skipped otherwise). The suite includes known-answer
-vectors (C11/C23 keyword lists, RFC 3629 and RFC 2781 encoding examples, the
-assertion formats of glibc, BSD libc, GLib and MSVC, the argument layouts of the
-assertion APIs), seeded fuzzing (`random.Random(42)`, 2000+ iterations per
-parser) and journal round trips.
+installation is found (it is skipped otherwise).
+
+| Environment variable | Used by | Effect |
+|---|---|---|
+| `BN_PYTHON_PATH` | `tests/test_api_conformance.py` | The `python` directory of a Binary Ninja installation to compare the fake API with; without it the usual install locations are tried, and the test is skipped when none is found. |
+
+The suite includes known-answer vectors (C11/C23 keyword lists, UTF-8 and
+UTF-16 encodings worked out by hand from the definitions in RFC 3629 and
+RFC 2781, messages in the assertion formats of glibc, BSD libc, GLib and MSVC,
+the argument layouts of the assertion APIs), seeded fuzzing
+(`random.Random(42)`, 2000+ iterations per parser) and journal round trips.
+Every test input is written for this suite or generated by the tests; no
+third-party data is bundled.
 
 The extension has not been tested against a live Binary Ninja instance by this
 test suite; the adapter is exercised only through the fake API.
 
 ## License
 
-MIT, Copyright (c) 2026 Kazuma Matsumoto. See [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE).

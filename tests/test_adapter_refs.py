@@ -77,6 +77,21 @@ def test_rust_string_blob_is_cut_at_the_slice_length():
     assert record_at(data, 0x40300C).text == "src/main.rs"
 
 
+def test_utf16_string_blob_is_cut_at_the_slice_length_in_characters():
+    bv = make_view()
+    function = bv.create_function(F1)
+    bv.create_function(LOGGER, "panic_fmt")
+    blob = "parse_headersrc/main.rsbad magic".encode("utf-16-le")
+    bv.add_raw_string(0x403000, blob, bn.StringType.Utf16String)
+    function.add_call(F1 + 0x10, LOGGER, [0x403000, bn.mlil_const(12)])  # lengths count characters
+    bv.add_code_ref(function.start, F1 + 0x10, 0x403000)
+    function.add_call(F1 + 0x20, LOGGER, [0x403000 + 12 * 2, bn.mlil_const(11)])
+    bv.add_code_ref(function.start, F1 + 0x20, 0x403000 + 12 * 2)
+    data = adapter.collect(bv, OPTIONS)
+    assert record_at(data, 0x403000).text == "parse_header"
+    assert record_at(data, 0x403000 + 12 * 2).text == "src/main.rs"
+
+
 def test_read_string_at_and_exact_bytes():
     bv = make_view()
     ascii_ref = bv.add_string(0x403000, "my_parse_header")
@@ -163,6 +178,28 @@ def test_tables_of_descriptors_are_followed_one_more_level():
     bv.add_data_ref(0x403A00, 0x403900)  # a table entry pointing at the descriptor
     bv.add_code_ref(function.start, F3 + 0x10, 0x403A00)
     assert record_at(adapter.collect(bv, OPTIONS), 0x403040).data_ref_functions == (F3,)
+
+
+def test_data_reference_lookups_are_limited_in_the_core(monkeypatch):
+    bv = make_view()
+    function = bv.create_function(F3)
+    bv.add_string(0x403040, "parse_header: bad magic")
+    bv.add_data_ref(0x403908, 0x403040)
+    bv.define_data_var_of_size(0x403900, 32)
+    bv.add_data_ref(0x403A00, 0x403900)
+    bv.add_code_ref(function.start, F3 + 0x10, 0x403A00)
+    seen = []
+    original = bv.get_data_refs
+
+    def spy(addr, length=None, max_items=None):
+        seen.append((addr, max_items))
+        return original(addr, length, max_items)
+
+    monkeypatch.setattr(bv, "get_data_refs", spy)
+    assert record_at(adapter.collect(bv, OPTIONS), 0x403040).data_ref_functions == (F3,)
+    # Both levels: the string's own data references and those of the descriptor.
+    assert {addr for addr, _limit in seen} >= {0x403040, 0x403900}
+    assert {limit for _addr, limit in seen} == {adapter.MAX_DATA_REFS}
 
 
 def test_data_references_respect_the_function_limit():
@@ -319,6 +356,39 @@ def test_argument_slices_are_cut_but_format_strings_stay_whole():
     assert texts == {0x403100: "bad magic %d in %s", 0x403200: "read"}
 
 
+PRETTY = "virtual bool Net::Socket::connect(int)"
+
+
+def test_a_function_signature_followed_by_a_small_number_stays_whole():
+    # printf("%s: bad magic\n", __PRETTY_FUNCTION__, __LINE__): 17 is a line number, not a slice length.
+    bv = make_view()
+    bv.add_string(0x403000, PRETTY)
+    index = adapter._StringIndex(adapter._by_address(bv.get_strings()))
+    sites = [adapter.CallSite(F1, F1 + 4, LOGGER, (), (0x403000, 17))]
+    assert adapter._argument_texts(bv, sites, index, 100, False) == {0x403000: PRETTY}
+
+
+def pretty_view(line):
+    bv = make_view()
+    function = bv.create_function(F1)
+    bv.create_function(LOGGER, "printf")
+    add_ref_string(bv, function, 0x403000, "%s: bad magic\n")
+    add_ref_string(bv, function, 0x403040, PRETTY, offset=0x14)
+    function.add_call(F1 + 0x20, LOGGER, [0x403000, 0x403040, bn.mlil_const(line)])
+    return bv
+
+
+def test_the_role_of_a_signature_does_not_depend_on_the_line_number():
+    plans = {line: plan_for(pretty_view(line)) for line in (17, 500)}
+    for plan in plans.values():
+        evidence = [item for candidate in plan.candidates for item in candidate.evidence if item.string_address == 0x403040]
+        assert evidence and {item.role for item in evidence} == {ROLE_NAME}
+    assert plans[17].actions == plans[500].actions
+    assert [(c.address, c.name, c.score) for c in plans[17].candidates] == [
+        (c.address, c.name, c.score) for c in plans[500].candidates
+    ]
+
+
 # --------------------------------------------------------------------------
 # Progress, cancellation and limits
 # --------------------------------------------------------------------------
@@ -341,6 +411,60 @@ def test_cancel_during_call_site_inspection():
     calls = iter([False, True])
     data = adapter.collect(sample_view(), OPTIONS, should_cancel=lambda: next(calls, True))
     assert data.cancelled and data.strings == []
+
+
+def entering(monkeypatch, name, flag):
+    """Wrap ``adapter.<name>`` so that cancellation is requested as soon as that phase starts."""
+    original = getattr(adapter, name)
+
+    def wrapper(*args, **kwargs):
+        flag[0] = True
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(adapter, name, wrapper)
+
+
+@pytest.mark.parametrize("phase", ["_argument_texts", "analyze_calls"])
+def test_cancel_during_call_analysis(monkeypatch, phase):
+    flag = [False]
+    entering(monkeypatch, phase, flag)
+    data = adapter.collect(sample_view(), OPTIONS, should_cancel=lambda: flag[0])
+    assert flag[0] and data.cancelled and data.strings == []
+    flag[0] = False
+    plan, _ = adapter.build_plan(sample_view(), OPTIONS, should_cancel=lambda: flag[0])
+    assert plan.cancelled and plan.actions == ()
+
+
+@pytest.mark.parametrize("phase", ["reading function names", "collecting symbol names"])
+def test_cancel_while_reading_names(phase):
+    flag = [False]
+
+    def status(text):
+        if text == phase:
+            flag[0] = True
+
+    data = adapter.collect(sample_view(), OPTIONS, should_cancel=lambda: flag[0], status=status)
+    assert flag[0] and data.cancelled and data.reserved_names == frozenset()
+    flag[0] = False
+    plan, _ = adapter.build_plan(sample_view(), OPTIONS, should_cancel=lambda: flag[0], status=status)
+    assert plan.cancelled and plan.actions == ()
+
+
+def test_symbol_names_can_be_cancelled():
+    bv = sample_view()
+    assert adapter.symbol_names(bv, should_cancel=lambda: True) is None
+    assert adapter.symbol_names(bv, should_cancel=lambda: False) == adapter.symbol_names(bv)
+
+
+def test_argument_texts_can_be_cancelled():
+    bv = make_view()
+    bv.add_raw_string(0x403000, b"parse_headerXYZ")
+    index = adapter._StringIndex(adapter._by_address(bv.get_strings()))
+    sites = [adapter.CallSite(F1, F1 + 4, LOGGER, (), (0x403000, 12))]
+    assert adapter._argument_texts(bv, sites, index, 100, False, lambda: True) is None
+    answers = iter([False])  # cancelled between reading the texts and cutting the slices
+    assert adapter._argument_texts(bv, sites, index, 100, False, lambda: next(answers, True)) is None
+    assert adapter._argument_texts(bv, sites, index, 100, False, lambda: False) == {0x403000: "parse_header"}
 
 
 def test_total_call_site_limit(monkeypatch):

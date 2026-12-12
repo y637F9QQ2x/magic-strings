@@ -28,12 +28,21 @@ from .core.callsites import (
     CallAnalysis,
     CallSite,
     analyze_calls,
+    is_function_text,
 )
 from .core.checks import is_address
 from .core.classifiers import Kind, classify_string, has_printf_conversion
 from .core.engine import classify_for_naming, diagnose_string, plan_names
 from .core.errors import ParseError
-from .core.journal import JOURNAL_METADATA_KEY, Journal, JournalEntry, dump_journal, parse_journal
+from .core.journal import (
+    JOURNAL_METADATA_KEY,
+    LEGACY_JOURNAL_METADATA_KEY,
+    Journal,
+    JournalEntry,
+    NewerJournalError,
+    dump_journal,
+    parse_journal,
+)
 from .core.logfuncs import build_log_matcher
 from .core.models import (
     FunctionRecord,
@@ -50,6 +59,8 @@ from .core.textdecode import decode_c_string, guess_utf16_encoding, guess_utf32_
 
 __all__ = [
     "COMMENT_PREFIX",
+    "JOURNAL_BACKUP_KEY",
+    "JOURNAL_COUNT_KEY",
     "TAG_TYPE",
     "ApplyResult",
     "RevertResult",
@@ -95,8 +106,10 @@ MAX_SYMBOLS = 4_000_000
 MAX_DATA_REFS = 16
 MAX_DESCRIPTOR_LOOKBACK = 3
 MAX_DESCRIPTOR_SIZE = 256
-#: Strings between two cancellation checks.
+#: Strings (functions, call sites) between two cancellation checks.
 CANCEL_INTERVAL = 64
+#: Symbols between two cancellation checks.
+SYMBOL_CANCEL_INTERVAL = 4096
 #: Code references a function's Explain report examines.
 MAX_FUNCTION_REFS = 4096
 COMMENT_PREFIX = "Magic Strings: "
@@ -105,6 +118,10 @@ TAG_TYPE = "Magic Strings"
 TAG_ICON = "\U0001f524"
 #: Characters of the source string kept in a function comment.
 MAX_COMMENT_TEXT = 3800
+#: Number of journal entries (an int), so that command validity checks need not read the journal itself.
+JOURNAL_COUNT_KEY = JOURNAL_METADATA_KEY + ".entries"
+#: Where Apply keeps a stored journal it cannot read before it writes a new one.
+JOURNAL_BACKUP_KEY = JOURNAL_METADATA_KEY + ".unreadable"
 
 CancelCallback = Callable[[], bool]
 ProgressCallback = Callable[[int, int], None]
@@ -263,8 +280,12 @@ def _refs_key(ref: Any) -> tuple[Optional[int], Any]:
 
 
 def _code_refs(bv: Any, address: int, length: Optional[int] = None) -> list[Any]:
+    # max_items keeps the core from building every reference first; islice bounds the Python side.
     try:
-        source = bv.get_code_refs(address) if length is None else bv.get_code_refs(address, length)
+        if length is None:
+            source = bv.get_code_refs(address, max_items=MAX_CODE_REFS_SCANNED)
+        else:
+            source = bv.get_code_refs(address, length, max_items=MAX_CODE_REFS_SCANNED)
         return list(itertools.islice(source, MAX_CODE_REFS_SCANNED))
     except Exception:
         return []
@@ -288,7 +309,7 @@ def referencing_functions(bv: Any, address: int, limit: int) -> Optional[tuple[i
     """
     found: set[int] = set()
     try:
-        for ref in itertools.islice(bv.get_code_refs(address), MAX_CODE_REFS_SCANNED):
+        for ref in itertools.islice(bv.get_code_refs(address, max_items=MAX_CODE_REFS_SCANNED), MAX_CODE_REFS_SCANNED):
             start = _ref_function_start(ref)
             if start is not None:
                 found.add(start)
@@ -518,11 +539,17 @@ def function_record(bv: Any, start: int) -> Optional[FunctionRecord]:
     return FunctionRecord(start, name, auto)
 
 
-def symbol_names(bv: Any) -> frozenset[str]:
-    """Short and raw names of every symbol in the view (reserved for the resolver)."""
+def symbol_names(bv: Any, should_cancel: Optional[CancelCallback] = None) -> Optional[frozenset[str]]:
+    """Short and raw names of every symbol in the view (reserved for the resolver).
+
+    ``should_cancel()`` is polled every :data:`SYMBOL_CANCEL_INTERVAL`
+    symbols; None is returned when it answers true (never without it).
+    """
     names: set[str] = set()
     try:
-        for symbol in itertools.islice(bv.get_symbols(), MAX_SYMBOLS):
+        for position, symbol in enumerate(itertools.islice(bv.get_symbols(), MAX_SYMBOLS)):
+            if should_cancel is not None and position % SYMBOL_CANCEL_INTERVAL == 0 and should_cancel():
+                return None
             for attribute in ("short_name", "name"):
                 try:
                     value = getattr(symbol, attribute)
@@ -618,7 +645,7 @@ def _data_referencing_functions(
     found: set[int] = set()
     source_location = False
     try:
-        slots = list(itertools.islice(bv.get_data_refs(address), MAX_DATA_REFS))
+        slots = list(itertools.islice(bv.get_data_refs(address, max_items=MAX_DATA_REFS), MAX_DATA_REFS))
     except Exception:
         slots = []
     for slot in slots:
@@ -633,7 +660,7 @@ def _data_referencing_functions(
             if not functions:
                 # One more level: a table of pointers to the descriptor.
                 try:
-                    outer = list(itertools.islice(bv.get_data_refs(start), MAX_DATA_REFS))
+                    outer = list(itertools.islice(bv.get_data_refs(start, max_items=MAX_DATA_REFS), MAX_DATA_REFS))
                 except Exception:
                     outer = []
                 collected: set[int] = set()
@@ -750,10 +777,13 @@ def collect(
                 target_text, target_complete = inner
                 target_named = classify_for_naming(target_text, options, complete=target_complete) is not None
             if not target_named:
-                size = _slice_length(sources, target, min(options.max_string_length, start + length - target))
+                # The slice length counts code units (characters); the string's length counts bytes.
+                unit = _unit_size(getattr(ref, "type", None))
+                units_left = (start + length - target) // unit
+                size = _slice_length(sources, target, min(options.max_string_length, units_left))
                 if size is not None:
                     sliced = read_string(
-                        bv, ref, options.max_string_length, big_endian=big_endian, at=target, exact_bytes=size
+                        bv, ref, options.max_string_length, big_endian=big_endian, at=target, exact_bytes=size * unit
                     )
                     if sliced is not None and sliced[0] != target_text:
                         target_text, target_complete = sliced
@@ -786,8 +816,14 @@ def collect(
             if len(sites) >= MAX_TOTAL_CALL_SITES:
                 data.warnings.append(f"only the first {MAX_TOTAL_CALL_SITES} call sites were examined")
                 break
-        texts = _argument_texts(bv, sites, index, options.max_string_length, big_endian)
-        analysis = analyze_calls(sites, texts, matcher, infer=options.infer_log_functions)
+        texts = _argument_texts(bv, sites, index, options.max_string_length, big_endian, should_cancel)
+        if texts is None:
+            data.cancelled = True
+            return data
+        analysis = analyze_calls(sites, texts, matcher, infer=options.infer_log_functions, should_cancel=should_cancel)
+        if analysis.cancelled:
+            data.cancelled = True
+            return data
     data.analysis = analysis
     data.inferred_loggers = tuple(
         LoggerInfo(item.address, item.name, item.callers, item.description) for item in analysis.inferred
@@ -809,25 +845,46 @@ def collect(
             )
         )
     _status(status, "reading function names")
-    data.functions = [record for record in (function_record(bv, start) for start in starts) if record]
+    records: list[FunctionRecord] = []
+    for position, start in enumerate(starts):
+        if should_cancel is not None and position % CANCEL_INTERVAL == 0 and should_cancel():
+            data.cancelled = True
+            return data
+        record = function_record(bv, start)
+        if record:
+            records.append(record)
+    data.functions = records
     _status(status, "collecting symbol names")
-    data.reserved_names = symbol_names(bv)
+    reserved = symbol_names(bv, should_cancel=should_cancel)
+    if reserved is None:
+        data.cancelled = True
+        return data
+    data.reserved_names = reserved
     return data
 
 
 def _argument_texts(
-    bv: Any, sites: list[CallSite], index: _StringIndex, max_chars: int, big_endian: bool
-) -> dict[int, str]:
-    """Text of every call argument that points into a string.
+    bv: Any,
+    sites: list[CallSite],
+    index: _StringIndex,
+    max_chars: int,
+    big_endian: bool,
+    should_cancel: Optional[CancelCallback] = None,
+) -> Optional[dict[int, str]]:
+    """Text of every call argument that points into a string (None when cancelled).
 
     A pointer followed by a smaller length argument is a ``(pointer, length)``
     slice (Rust and Go literals are not NUL-terminated and run into the next
     literal) and is cut to that length, except for format strings: a C format
-    string followed by its first value (``log(fmt, errno)``) stays whole.
+    string followed by its first value (``log(fmt, errno)``) stays whole, and
+    so does a whole function name or signature (``__PRETTY_FUNCTION__``
+    followed by ``__LINE__``) that the cut would no longer leave one.
     """
     texts: dict[int, str] = {}
     slices: dict[int, int] = {}
-    for site in sites:
+    for count, site in enumerate(sites):
+        if should_cancel is not None and count % CANCEL_INTERVAL == 0 and should_cancel():
+            return None
         for position, value in enumerate(site.args):
             if value is None:
                 continue
@@ -839,13 +896,18 @@ def _argument_texts(
             following = site.args[position + 1] if position + 1 < len(site.args) else None
             if following is not None and 0 < following < len(texts[value]) and not has_printf_conversion(texts[value]):
                 slices.setdefault(value, following)
-    for value, size in slices.items():
+    for count, (value, size) in enumerate(slices.items()):
+        if should_cancel is not None and count % CANCEL_INTERVAL == 0 and should_cancel():
+            return None
         ref = index.containing(value)
         if ref is None:
             continue
         unit = _unit_size(getattr(ref, "type", None))
         sliced = read_string(bv, ref, max_chars, big_endian=big_endian, at=value, exact_bytes=size * unit)
         if sliced is not None and sliced[0]:
+            if is_function_text(texts[value]) and not is_function_text(sliced[0]):
+                # A C string followed by __LINE__, a flag or an error code, not a Rust or Go slice.
+                continue
             texts[value] = sliced[0]
     return texts
 
@@ -981,28 +1043,107 @@ def logging_calls_of(bv: Any, function: Any, options: NamingOptions, plan: Namin
 # --------------------------------------------------------------------------
 
 
-def load_journal(bv: Any) -> tuple[Journal, list[str]]:
-    """The rename journal stored in the view (empty when there is none) and warnings."""
+#: Where a journal is looked for, in order: the current key, then the key of the first release.
+_JOURNAL_KEYS = (JOURNAL_METADATA_KEY, LEGACY_JOURNAL_METADATA_KEY)
+
+
+def _query_journal(bv: Any) -> tuple[Optional[str], object]:
+    """``(key, value)`` of the stored journal, or ``(None, None)`` when the view has none.
+
+    The current key wins; a journal the first release stored under
+    :data:`LEGACY_JOURNAL_METADATA_KEY` is found when the current key is
+    absent. Failures other than a missing key propagate.
+    """
+    for key in _JOURNAL_KEYS:
+        try:
+            return key, bv.query_metadata(key)
+        except KeyError:
+            continue
+    return None, None
+
+
+def _load_journal(bv: Any) -> tuple[Journal, list[str], Optional[str]]:
+    """:func:`load_journal` plus the metadata key the journal was found under (None: no journal)."""
     try:
-        raw = bv.query_metadata(JOURNAL_METADATA_KEY)
-    except KeyError:
-        return Journal(), []
+        key, raw = _query_journal(bv)
     except Exception as exc:
-        return Journal(), [f"could not read the rename journal: {exc}"]
+        return Journal(), [f"could not read the rename journal: {exc}"], None
+    if key is None:
+        return Journal(), [], None
     if not isinstance(raw, (str, bytes, bytearray)):
-        return Journal(), ["the rename journal has an unexpected type and was ignored"]
+        return Journal(), ["the rename journal has an unexpected type and was ignored"], key
     try:
-        return parse_journal(raw), []
+        return parse_journal(raw), [], key
     except ParseError as exc:
-        return Journal(), [f"the rename journal is damaged and was ignored: {exc}"]
+        return Journal(), [f"the rename journal is damaged and was ignored: {exc}"], key
+
+
+def load_journal(bv: Any) -> tuple[Journal, list[str]]:
+    """The rename journal stored in the view (empty when there is none) and warnings.
+
+    A journal stored by the first release (under the old key) is read too;
+    the next apply or restore moves it to the current key.
+    """
+    journal, warnings, _key = _load_journal(bv)
+    return journal, warnings
 
 
 def has_journal(bv: Any) -> bool:
-    """True when the view holds a rename journal (never raises)."""
+    """True when the view holds a rename journal (never raises).
+
+    The entry count stored next to the journal answers without copying the
+    journal itself; views written before the count existed fall back to the
+    journal key (and to the key of the first release).
+    """
     try:
-        bv.query_metadata(JOURNAL_METADATA_KEY)
+        count = bv.query_metadata(JOURNAL_COUNT_KEY)
+    except Exception:
+        count = None
+    if isinstance(count, int) and not isinstance(count, bool) and count > 0:
+        return True
+    try:
+        key, _raw = _query_journal(bv)
     except Exception:
         return False
+    return key is not None
+
+
+def _move_legacy_journal(bv: Any, *sources: Optional[str]) -> None:
+    """Drop the first release's journal key once its entries were written under the current key."""
+    if LEGACY_JOURNAL_METADATA_KEY in sources:
+        bv.remove_metadata(LEGACY_JOURNAL_METADATA_KEY)
+
+
+def _unreadable_journal(bv: Any) -> tuple[object, bool]:
+    """The stored journal value when it cannot be read, and whether a newer version wrote it.
+
+    ``(None, False)`` when there is no journal or it is readable.
+    """
+    try:
+        key, raw = _query_journal(bv)
+    except Exception:
+        return None, False
+    if key is None:
+        return None, False
+    if not isinstance(raw, (str, bytes, bytearray)):
+        return raw, False
+    try:
+        parse_journal(raw)
+    except NewerJournalError:
+        return raw, True
+    except ParseError:
+        return raw, False
+    return None, False
+
+
+def _metadata_exists(bv: Any, key: str) -> bool:
+    """Whether ``key`` holds metadata; a failing lookup counts as present, so nothing is overwritten."""
+    try:
+        bv.query_metadata(key)
+    except KeyError:
+        return False
+    except Exception:
+        return True
     return True
 
 
@@ -1098,6 +1239,20 @@ def _ensure_tag_type(bv: Any) -> bool:
         return False
 
 
+def _undo_rename(bv: Any, function: Any) -> None:
+    """Remove the user symbol a rename that did not go through left behind (never raises).
+
+    :func:`_apply_one` only renames a function without a symbol or with an
+    automatic one, so a user symbol found afterwards is the one it defined.
+    """
+    try:
+        symbol = function.symbol
+        if symbol is not None and not symbol.auto:
+            bv.undefine_user_symbol(symbol)
+    except Exception:
+        pass
+
+
 def _apply_one(
     bv: Any, plan: NamingPlan, action: RenameAction, add_comments: bool, add_tags: bool, run: int
 ) -> tuple[Optional[JournalEntry], str, bool]:
@@ -1112,28 +1267,37 @@ def _apply_one(
         return None, "the function has a user-defined name", False
     if not is_valid_function_name(action.new_name) or not isinstance(current, str) or not current:
         return None, "invalid name", False
+    if not is_placeholder_name(current):
+        # Plans only rename placeholder names; this also covers actions planned without the old name.
+        return None, "the function already has a name", False
     if _name_in_use(bv, action.new_name, action.address):
         return None, "the name now exists elsewhere in the binary", False
-    function.name = action.new_name
-    if function.name != action.new_name:
-        return None, "the new name did not take effect", False
     text = comment_for(plan, action)
-    comment = ""
-    if add_comments:
-        try:
-            if not function.comment:
-                function.comment = text
-                comment = text
-        except Exception:
-            comment = ""
-    tagged = False
-    if add_tags:
-        try:
-            function.add_tag(TAG_TYPE, text)
-            tagged = True
-        except Exception:
-            tagged = False
-    entry = JournalEntry(action.address, current[:1024], action.new_name, action.score, run, comment[:4096])
+    try:
+        function.name = action.new_name
+        if function.name != action.new_name:
+            # A rename that is not journaled could never be restored: take it back.
+            _undo_rename(bv, function)
+            return None, "the new name did not take effect", False
+        comment = ""
+        if add_comments:
+            try:
+                if not function.comment:
+                    function.comment = text
+                    comment = text
+            except Exception:
+                comment = ""
+        tagged = False
+        if add_tags:
+            try:
+                function.add_tag(TAG_TYPE, text)
+                tagged = True
+            except Exception:
+                tagged = False
+        entry = JournalEntry(action.address, current[:1024], action.new_name, action.score, run, comment[:4096])
+    except Exception:
+        _undo_rename(bv, function)
+        raise
     return entry, "", tagged
 
 
@@ -1145,12 +1309,39 @@ def apply_plan(bv: Any, plan: NamingPlan, *, add_comments: bool = True, add_tags
     elsewhere in the binary. Journal entries whose rename was undone in the
     meantime are dropped. If the step fails as a whole it is rolled back and
     ``error`` is set.
+
+    A stored journal that cannot be read is never silently replaced: it is
+    kept under :data:`JOURNAL_BACKUP_KEY` in the same undo step, and nothing
+    is renamed when that key is taken already, when the journal cannot be
+    queried at all, or when a newer version of the extension wrote it. A
+    journal stored by the first release is carried over to the current key.
     """
     result = ApplyResult()
     if plan.cancelled or not plan.actions:
         return result
-    journal, warnings = load_journal(bv)
-    result.warnings.extend(warnings)
+    journal, warnings, source = _load_journal(bv)
+    keep_backup = False
+    backup: object = None
+    if warnings:
+        backup, newer = _unreadable_journal(bv)
+        if newer:
+            result.error = (
+                "the rename journal was written by a newer version of Magic Strings; "
+                "update the extension to apply or restore names (nothing was renamed)"
+            )
+            return result
+        result.warnings.extend(warnings)
+        if backup is None:
+            result.error = "the rename journal could not be read; nothing was renamed, so that it is not overwritten"
+            return result
+        if _metadata_exists(bv, JOURNAL_BACKUP_KEY):
+            result.error = (
+                f"the rename journal ({source or JOURNAL_METADATA_KEY}) cannot be read and {JOURNAL_BACKUP_KEY} already "
+                "holds an earlier unreadable journal; remove or rename one of them to apply names "
+                "(nothing was renamed)"
+            )
+            return result
+        keep_backup = True
     run = journal.next_run
     entries: list[JournalEntry] = []
     # Renames that were undone since they were recorded (Edit > Undo) are forgotten.
@@ -1173,12 +1364,17 @@ def apply_plan(bv: Any, plan: NamingPlan, *, add_comments: bool = True, add_tags
             if tagged:
                 result.tags_added += 1
         if entries:
+            if keep_backup:
+                # In the same undo step, so Edit > Undo brings back both keys.
+                bv.store_metadata(JOURNAL_BACKUP_KEY, backup)
             # Re-read the journal so entries written meanwhile by another run are kept.
-            latest, _ = load_journal(bv)
+            latest, _, latest_source = _load_journal(bv)
             kept = Journal(tuple(entry for entry in latest.entries if entry not in undone))
             updated, dropped = kept.with_entries(entries)
             result.journal_entries_dropped = dropped
             bv.store_metadata(JOURNAL_METADATA_KEY, dump_journal(updated))
+            bv.store_metadata(JOURNAL_COUNT_KEY, len(updated))
+            _move_legacy_journal(bv, source, latest_source)
 
     try:
         _undoable(bv, work)
@@ -1188,6 +1384,9 @@ def apply_plan(bv: Any, plan: NamingPlan, *, add_comments: bool = True, add_tags
         result.applied.clear()
         result.comments_added = 0
         result.tags_added = 0
+        return result
+    if keep_backup and entries:
+        result.warnings.append(f"the unreadable rename journal was kept as {JOURNAL_BACKUP_KEY}")
     return result
 
 
@@ -1230,10 +1429,11 @@ def revert_journal(bv: Any, runs: Optional[Collection[int]] = None) -> RevertRes
     added by a concurrent run, are kept. Renames that the user changed since
     are left alone (and dropped from the journal); functions already back at
     their original name (for example after Edit > Undo) are reported as
-    already restored. A damaged journal is reported and left untouched.
+    already restored. A damaged journal is reported and left untouched. A
+    journal stored by the first release is carried over to the current key.
     """
     result = RevertResult()
-    journal, warnings = load_journal(bv)
+    journal, warnings, source = _load_journal(bv)
     result.warnings.extend(warnings)
     if warnings or not journal.entries:
         return result
@@ -1259,12 +1459,15 @@ def revert_journal(bv: Any, runs: Optional[Collection[int]] = None) -> RevertRes
             else:
                 result.reverted.append(entry)
         handled = set(selected)
-        latest, _ = load_journal(bv)
+        latest, _, latest_source = _load_journal(bv)
         remaining = tuple(entry for entry in latest.entries if entry not in handled)
         if remaining:
             bv.store_metadata(JOURNAL_METADATA_KEY, dump_journal(Journal(remaining)))
+            bv.store_metadata(JOURNAL_COUNT_KEY, len(remaining))
         else:
             bv.remove_metadata(JOURNAL_METADATA_KEY)
+            bv.remove_metadata(JOURNAL_COUNT_KEY)
+        _move_legacy_journal(bv, source, latest_source)
 
     try:
         _undoable(bv, work)
@@ -1284,6 +1487,9 @@ def read_settings(bv: Any = None, settings: Any = None) -> tuple[NamingOptions, 
     """Read the extension's settings for ``bv``; returns ``(options, warnings)``.
 
     A setting that cannot be read falls back to its default with a warning.
+    Values saved under the first release's keys apply through each setting's
+    ``"aliases"`` property; when only the old key is registered (a copy of the
+    first release loaded in the same process), the old key is read instead.
     """
     store = settings if settings is not None else bn.Settings()
     warnings: list[str] = []
@@ -1294,6 +1500,10 @@ def read_settings(bv: Any = None, settings: Any = None) -> tuple[NamingOptions, 
             # The core answers 0/False/[] for unknown keys instead of failing,
             # so an unregistered setting must not be read.
             if callable(contains) and not contains(key):
+                legacy = config.LEGACY_KEYS[key]
+                if contains(legacy):
+                    values[name] = getattr(store, getter)(legacy, bv)
+                    continue
                 warnings.append(f"{key}: not registered; using the default")
                 values[name] = config.default_value(key)
                 continue

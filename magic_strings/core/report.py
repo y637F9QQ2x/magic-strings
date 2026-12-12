@@ -294,7 +294,7 @@ def _reason_text(plan: NamingPlan, item: Rejection, threshold: Optional[float]) 
             detail += f", score {winner.score:.2f}"
     elif item.reason in (REASON_COMPETING, REASON_SUPERSEDED) and item.address is not None:
         action = plan.action_for(item.address)
-        renamed = dict(plan.renamed).get(item.address)
+        renamed = plan.renamed_name(item.address)
         if item.reason == REASON_SUPERSEDED and action is not None:
             detail = f"named {printable(action.new_name, MAX_NAME_CHARS)} instead"
         elif item.reason == REASON_SUPERSEDED and renamed is not None:

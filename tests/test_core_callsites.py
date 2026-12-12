@@ -345,3 +345,28 @@ def test_analysis_tolerates_bad_input_and_caps_sites():
 def test_qualified_signature_in_a_name_slot():
     sites = [site(F1, 0x8000, [FMT_A, 0x600], names=["sub_8000"])]
     assert analyze_calls(sites, TEXTS).role(F1, 0x600) == ROLE_NAME
+
+
+def test_analysis_can_be_cancelled(monkeypatch):
+    sites = [site(F1, 0x8000, [FMT_A, FUNC], names=["printf"]), site(F2, 0x8100, [FUNC], names=["log_error"])]
+    full = analyze_calls(sites, TEXTS, should_cancel=lambda: False)
+    assert not full.cancelled and full.role(F1, FUNC) == ROLE_NAME
+    assert full == analyze_calls(sites, TEXTS)
+    assert not callsites.EMPTY_ANALYSIS.cancelled
+    stopped = analyze_calls(sites, TEXTS, should_cancel=lambda: True)  # while grouping the sites
+    assert stopped.cancelled and stopped.roles == {} and stopped.inferred == ()
+    for calls_before_cancel in (1, 2):  # before the first callee, before the second callee
+        answers = iter([False] * calls_before_cancel)
+        stopped = analyze_calls(sites, TEXTS, should_cancel=lambda: next(answers, True))
+        assert stopped.cancelled and stopped.roles == {}
+    # Inside one callee with many call sites.
+    monkeypatch.setattr(callsites, "CANCEL_SITES", 2)
+    many = [site(F1, 0x8000, [FMT_A, FUNC], names=["printf"], address=F1 + i) for i in range(5)]
+    polls = []
+
+    def late():
+        polls.append(1)
+        return len(polls) > 4  # three polls while grouping, one before the callee, then inside it
+
+    stopped = analyze_calls(many, TEXTS, should_cancel=late)
+    assert stopped.cancelled and len(polls) == 5

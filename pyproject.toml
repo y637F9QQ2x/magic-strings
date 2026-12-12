@@ -1,12 +1,15 @@
+# Magic Strings Namer is a Binary Ninja plugin, not an installable Python distribution.
+# This file only configures the development tools.
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "--import-mode=importlib -q"
 
-# Used by `python -m pytest --cov` when pytest-cov is installed (optional).
+# Core coverage gate; CI runs `python -m coverage run -m pytest tests/ -v` and `python -m coverage report`.
 [tool.coverage.run]
 source = ["magic_strings/core"]
 branch = true
 
 [tool.coverage.report]
+include = ["magic_strings/core/*"]
 fail_under = 90
 show_missing = true

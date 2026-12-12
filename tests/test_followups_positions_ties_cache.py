@@ -454,3 +454,23 @@ def test_stale_reason_without_a_function_count(registered, monkeypatch):
     monkeypatch.setattr(plugin, "_token", lambda view: None)
     assert plugin._stale_reason(bv, entry, entry.options) == "the function list changed"
     assert names(bv)[MAIN] == "main"
+
+
+def test_cached_plans_are_bounded_by_their_evidence(registered, monkeypatch):
+    first, second = sample_view(), sample_view()
+    run(registered, plugin.CMD_PREVIEW, first)
+    entry = plugin._PLANS[adapter.view_key(first)]
+    weight = sum(len(candidate.evidence) for candidate in entry.plan.candidates)
+    assert entry.weight == weight > 0
+    # Room for one plan only: planning another view drops the older plan, never the new one.
+    monkeypatch.setattr(plugin, "MAX_CACHED_EVIDENCE", weight)
+    run(registered, plugin.CMD_PREVIEW, second)
+    assert adapter.view_key(first) not in plugin._PLANS
+    assert adapter.view_key(second) in plugin._PLANS
+    # A plan larger than the whole budget is still kept (it is the newest).
+    monkeypatch.setattr(plugin, "MAX_CACHED_EVIDENCE", 0)
+    run(registered, plugin.CMD_PREVIEW, first)
+    assert list(plugin._PLANS) == [adapter.view_key(first)]
+    # Applying keeps the weight of the cached plan.
+    run(registered, plugin.CMD_APPLY_ONE, first, first.get_function_at(PARSE))
+    assert plugin._PLANS[adapter.view_key(first)].weight == weight

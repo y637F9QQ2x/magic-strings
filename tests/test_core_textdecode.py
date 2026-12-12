@@ -14,26 +14,28 @@ from magic_strings.core.textdecode import (
     normalize_encoding,
 )
 
-# RFC 3629 section 7 (UTF-8 examples).
-RFC3629_VECTORS = [
-    ("41 E2 89 A2 CE 91 2E", "A≢Α."),
-    ("ED 95 9C EA B5 AD EC 96 B4", "한국어"),
-    ("E6 97 A5 E6 9C AC E8 AA 9E", "日本語"),
-    ("EF BB BF F0 A3 8E B4", "\U000233b4"),  # with a byte order mark, which is dropped
+# Worked out by hand from the UTF-8 bit layout defined in RFC 3629 section 3
+# (one, two, three and four byte sequences).
+UTF8_VECTORS = [
+    ("41 C3 A9 E2 82 AC F0 9D 84 9E", "Aé€\U0001d11e"),
+    ("D0 96 C3 9F", "Жß"),
+    ("E5 90 8D", "名"),
+    ("EF BB BF E2 82 AC", "€"),  # with a byte order mark, which is dropped
 ]
 
 
-@pytest.mark.parametrize("hex_bytes,expected", RFC3629_VECTORS)
-def test_rfc3629_utf8_vectors(hex_bytes, expected):
+@pytest.mark.parametrize("hex_bytes,expected", UTF8_VECTORS)
+def test_utf8_known_answer_vectors(hex_bytes, expected):
     assert decode_c_string(bytes.fromhex(hex_bytes), "utf-8") == DecodedString(expected, False, True)
 
 
-def test_rfc2781_utf16_surrogate_pair():
-    # RFC 2781 section 2.1: U+10302 is encoded as D800 DF02.
-    assert decode_c_string(bytes.fromhex("D800DF02"), "utf-16-be").text == "\U00010302"
-    assert decode_c_string(bytes.fromhex("00D802DF"), "utf-16-le").text == "\U00010302"
-    assert decode_c_string(bytes.fromhex("00010302"), "utf-32-be").text == "\U00010302"
-    assert decode_c_string(bytes.fromhex("02030100"), "utf-32-le").text == "\U00010302"
+def test_utf16_surrogate_pair_and_utf32():
+    # U+1D11E as a UTF-16 surrogate pair (RFC 2781 section 2.1 algorithm):
+    # 0x1D11E - 0x10000 = 0xD11E; 0xD800 + (0xD11E >> 10) = 0xD834; 0xDC00 + (0xD11E & 0x3FF) = 0xDD1E.
+    assert decode_c_string(bytes.fromhex("D834DD1E"), "utf-16-be").text == "\U0001d11e"
+    assert decode_c_string(bytes.fromhex("34D81EDD"), "utf-16-le").text == "\U0001d11e"
+    assert decode_c_string(bytes.fromhex("0001D11E"), "utf-32-be").text == "\U0001d11e"
+    assert decode_c_string(bytes.fromhex("1ED10100"), "utf-32-le").text == "\U0001d11e"
 
 
 def test_nul_terminator():

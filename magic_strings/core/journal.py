@@ -1,6 +1,9 @@
 """The rename journal: the renames this extension applied, so they can be reverted.
 
-The journal is stored as a JSON string in the view's metadata::
+The journal is stored as a JSON string in the view's metadata under
+:data:`JOURNAL_METADATA_KEY` (the first release used
+:data:`LEGACY_JOURNAL_METADATA_KEY`; the adapter still reads a journal stored
+there and moves it on its next write)::
 
     {"entries": [{"address": "0x401000", "comment": "...", "new": "parse_header",
                   "old": "sub_401000", "run": 1, "score": 0.85}],
@@ -8,7 +11,8 @@ The journal is stored as a JSON string in the view's metadata::
 
 :func:`parse_journal` is strict: it rejects anything :func:`dump_journal`
 would not produce (unknown or duplicate keys, wrong types, NaN, oversized or
-deeply nested documents) with :class:`ParseError`.
+deeply nested documents) with :class:`ParseError`, and a journal written by a
+newer version of the extension with :class:`NewerJournalError`.
 """
 
 from __future__ import annotations
@@ -28,15 +32,20 @@ __all__ = [
     "JOURNAL_FORMAT",
     "JOURNAL_METADATA_KEY",
     "JOURNAL_VERSION",
+    "LEGACY_JOURNAL_METADATA_KEY",
     "MAX_JOURNAL_BYTES",
     "MAX_JOURNAL_ENTRIES",
     "Journal",
     "JournalEntry",
+    "NewerJournalError",
     "dump_journal",
     "parse_journal",
 ]
 
-JOURNAL_METADATA_KEY = "magicStrings.journal"
+#: The view metadata key of the journal (the extension's per-view state).
+JOURNAL_METADATA_KEY = "magic_strings.state"
+#: Where the first release stored the same journal.
+LEGACY_JOURNAL_METADATA_KEY = "magicStrings.journal"
 JOURNAL_FORMAT = "magic-strings-journal"
 JOURNAL_VERSION = 1
 MAX_JOURNAL_BYTES = 16 << 20
@@ -51,6 +60,10 @@ MAX_RUN = (1 << 31) - 1
 _ADDRESS_RE = re.compile(r"0x[0-9a-f]{1,16}")
 _ENTRY_KEYS = frozenset({"address", "old", "new", "score", "run", "comment"})
 _TOP_KEYS = frozenset({"format", "version", "entries"})
+
+
+class NewerJournalError(ParseError):
+    """The journal was written by a newer version of the extension (its format version is unknown)."""
 
 
 def _is_int(value: object) -> bool:
@@ -110,16 +123,52 @@ class Journal:
         return min(MAX_RUN, max(entry.run for entry in self.entries) + 1)
 
     def with_entries(self, entries: Iterable[JournalEntry]) -> tuple[Journal, int]:
-        """A journal with ``entries`` appended and the number of oldest entries dropped to fit."""
+        """A journal with ``entries`` appended and the number of oldest entries dropped to fit.
+
+        Both limits of :func:`parse_journal` are kept: at most
+        :data:`MAX_JOURNAL_ENTRIES` entries, and a :func:`dump_journal` text
+        of at most :data:`MAX_JOURNAL_BYTES` characters, so the stored journal
+        can always be read back.
+        """
         combined = self.entries + tuple(entries)
-        dropped = max(0, len(combined) - MAX_JOURNAL_ENTRIES)
-        return Journal(combined[dropped:]), dropped
+        drop = max(0, len(combined) - MAX_JOURNAL_ENTRIES)
+        if len(dump_journal(Journal(combined[drop:]))) > MAX_JOURNAL_BYTES:
+            # The dump is the empty document plus each entry's JSON, separated by commas.
+            sizes = [len(_entry_json(entry)) for entry in combined]
+            kept = len(combined) - drop
+            total = len(dump_journal(Journal())) + sum(sizes[drop:]) + max(0, kept - 1)
+            while total > MAX_JOURNAL_BYTES and kept > 0:
+                total -= sizes[drop] + (1 if kept > 1 else 0)
+                drop += 1
+                kept -= 1
+        return Journal(combined[drop:]), drop
 
     def latest_for(self, address: int) -> Optional[JournalEntry]:
         for entry in reversed(self.entries):
             if entry.address == address:
                 return entry
         return None
+
+
+def _dumps(value: object) -> str:
+    """The canonical JSON options of the journal (sorted keys, no whitespace, ASCII only)."""
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
+
+
+def _entry_dict(entry: JournalEntry) -> dict[str, Any]:
+    return {
+        "address": f"{entry.address:#x}",
+        "old": entry.old_name,
+        "new": entry.new_name,
+        "score": entry.score,
+        "run": entry.run,
+        "comment": entry.comment,
+    }
+
+
+def _entry_json(entry: JournalEntry) -> str:
+    """The text one entry takes inside :func:`dump_journal`'s output."""
+    return _dumps(_entry_dict(entry))
 
 
 def dump_journal(journal: Journal) -> str:
@@ -129,19 +178,9 @@ def dump_journal(journal: Journal) -> str:
     document = {
         "format": JOURNAL_FORMAT,
         "version": JOURNAL_VERSION,
-        "entries": [
-            {
-                "address": f"{entry.address:#x}",
-                "old": entry.old_name,
-                "new": entry.new_name,
-                "score": entry.score,
-                "run": entry.run,
-                "comment": entry.comment,
-            }
-            for entry in journal.entries
-        ],
+        "entries": [_entry_dict(entry) for entry in journal.entries],
     }
-    return json.dumps(document, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
+    return _dumps(document)
 
 
 def _check_shape(text: str) -> None:
@@ -235,11 +274,14 @@ def parse_journal(data: Union[str, bytes, bytearray]) -> Journal:
         raise ParseError(f"journal is not valid JSON: {str(exc)[:120]}") from None
     if not isinstance(document, dict):
         raise ParseError("journal is not a JSON object")
+    version = document.get("version")
+    if document.get("format") == JOURNAL_FORMAT and _is_int(version) and version > JOURNAL_VERSION:
+        # Checked before the layout, which a newer version may have changed.
+        raise NewerJournalError(f"unsupported journal version {version}")
     if set(document) != _TOP_KEYS:
         raise ParseError("journal has unexpected or missing keys")
     if document["format"] != JOURNAL_FORMAT:
         raise ParseError("not a Magic Strings journal")
-    version = document["version"]
     if not _is_int(version):
         raise ParseError("journal version must be an integer")
     if version != JOURNAL_VERSION:

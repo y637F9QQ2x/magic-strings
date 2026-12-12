@@ -48,7 +48,8 @@ identifier from each caller (``register_option(cfg, "max_size")``) is not.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping
+from collections import Counter
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from itertools import islice
 from types import MappingProxyType
@@ -116,6 +117,8 @@ MIN_NAME_SLOT_CALLERS = 3
 FORMAT_SCAN_CHARS = 512
 NAME_SLOT_WINDOW = 80
 MAX_CONVERSIONS = 64
+#: ``should_cancel`` is polled every this many call sites (and before each callee).
+CANCEL_SITES = 4096
 
 
 @dataclass(frozen=True)
@@ -327,13 +330,14 @@ class InferredLogger:
 
 @dataclass(frozen=True)
 class CallAnalysis:
-    """Result of :func:`analyze_calls`."""
+    """Result of :func:`analyze_calls` (``cancelled``: stopped by ``should_cancel``, no roles)."""
 
     roles: Mapping[tuple[int, int], str]
     inferred: tuple[InferredLogger, ...] = ()
     log_functions: tuple[int, ...] = ()
     sites_examined: int = 0
     truncated: bool = False
+    cancelled: bool = False
 
     def role(self, function: int, string: int) -> Optional[str]:
         return self.roles.get((function, string))
@@ -349,6 +353,8 @@ class _Texts:
         self._texts = texts
         self._function: dict[int, bool] = {}
         self._format: dict[int, bool] = {}
+        self._message: dict[Optional[int], bool] = {}
+        self._slots: dict[int, tuple[int, ...]] = {}
 
     def text(self, value: Optional[int]) -> Optional[str]:
         if value is None:
@@ -374,8 +380,19 @@ class _Texts:
         return cached
 
     def is_message(self, value: Optional[int]) -> bool:
-        text = self.text(value)
-        return text is not None and (self.is_format(value) or any(ch.isspace() for ch in text.strip()))
+        cached = self._message.get(value)
+        if cached is None:
+            text = self.text(value)
+            cached = text is not None and (self.is_format(value) or any(ch.isspace() for ch in text.strip()))
+            self._message[value] = cached
+        return cached
+
+    def slots(self, value: int) -> tuple[int, ...]:
+        """:func:`format_name_slots` of the text at ``value``."""
+        cached = self._slots.get(value)
+        if cached is None:
+            cached = self._slots[value] = format_name_slots(self.text(value))
+        return cached
 
 
 def _callee_key(site: CallSite) -> Optional[object]:
@@ -412,6 +429,9 @@ def _func_slot(
     best: Optional[int] = None
     best_callers = 0
     tied = False
+    # need_messages: per site, whether it passes messages at two or more arguments, else the
+    # position of its only message; computed once instead of once per argument.
+    messages: Optional[tuple[int, int, Counter[int]]] = None
     for index in range(width):
         if index == skip:
             continue
@@ -427,11 +447,20 @@ def _func_slot(
             continue
         if need_messages:
             # Without a format argument, __func__ must come with messages: log(__func__, "bad magic").
-            with_message = sum(
-                1
-                for site in sites
-                if any(texts.is_message(value) for position, value in enumerate(site.args) if position != index)
-            )
+            if messages is None:
+                several = single = 0
+                single_at: Counter[int] = Counter()
+                for site in sites:
+                    positions = [position for position, value in enumerate(site.args) if texts.is_message(value)]
+                    if len(positions) > 1:
+                        several += 1
+                    elif positions:
+                        single += 1
+                        single_at[positions[0]] += 1
+                messages = (several, single, single_at)
+            several, single, single_at = messages
+            # A site has a message away from this argument unless its only message is here.
+            with_message = several + single - single_at[index]
             if with_message * 2 < len(sites):
                 continue
         # __func__ is one constant per caller, and a different one in each caller.
@@ -490,13 +519,18 @@ def analyze_calls(
     *,
     infer: bool = True,
     max_sites: int = MAX_SITES,
+    should_cancel: Optional[Callable[[], bool]] = None,
 ) -> CallAnalysis:
     """Decide the role of every string argument (see the module docstring).
 
     ``texts`` maps argument values (pointers) to the text of the string they
     point to; values missing from it are not strings. ``infer`` enables the
     inference of unnamed loggers. Malformed sites are skipped.
+    ``should_cancel()`` is polled before each callee and every
+    :data:`CANCEL_SITES` call sites; when it returns true the result has
+    ``cancelled=True`` and no roles.
     """
+    cancelled = CallAnalysis(MappingProxyType({}), cancelled=True)
     texts_view = _Texts(texts if isinstance(texts, Mapping) else {})
     groups: dict[object, list[CallSite]] = {}
     examined = 0
@@ -507,6 +541,8 @@ def analyze_calls(
         if examined >= max_sites:
             truncated = True
             break
+        if should_cancel is not None and examined % CANCEL_SITES == 0 and should_cancel():
+            return cancelled
         examined += 1
         key = _callee_key(site)
         if key is not None:
@@ -527,6 +563,8 @@ def analyze_calls(
     inferred: list[InferredLogger] = []
     log_functions: list[int] = []
     for key, group in groups.items():
+        if should_cancel is not None and should_cancel():
+            return cancelled
         names: tuple[str, ...] = ()
         for site in group:
             if site.callee_names:
@@ -558,13 +596,15 @@ def analyze_calls(
             func_slot = _func_slot(group, texts_view, limits=formats, strict=True)
         else:
             func_slot = None
-        for site in group:
+        for position, site in enumerate(group):
+            if should_cancel is not None and position and position % CANCEL_SITES == 0 and should_cancel():
+                return cancelled
             slot_names: set[int] = set()
             for index, value in enumerate(site.args):
-                if not texts_view.is_format(value):
+                if value is None or not texts_view.is_format(value):
                     continue
                 # "%s: bad magic" with __func__ as the matching argument names the caller.
-                for slot in format_name_slots(texts_view.text(value)):
+                for slot in texts_view.slots(value):
                     target = index + 1 + slot
                     if target < len(site.args) and texts_view.is_function(site.args[target]):
                         assign(site.caller, site.args[target], ROLE_NAME)

@@ -116,6 +116,34 @@ def test_missing_binaryninja_is_tolerated(random_name, monkeypatch):
     assert f"{name}.magic_strings.plugin" not in sys.modules
 
 
+def test_import_errors_inside_the_plugin_are_not_hidden(random_name, monkeypatch):
+    # Inside Binary Ninja a broken plugin module must show up in the log, not silently drop the commands.
+    name = random_name()
+    monkeypatch.setitem(sys.modules, f"{name}.magic_strings.core.report", None)
+    with pytest.raises(ImportError, match="core.report"):
+        load_root(name)
+    assert bn.PluginCommand.registered == []
+
+
+def test_entry_point_imported_as_a_plain_module_is_silent():
+    # pytest (--import-mode=importlib) may import the repository's __init__.py as a top-level module
+    # without a parent package, so the relative import cannot work there.
+    spec = importlib.util.spec_from_file_location("__init__", ROOT / "__init__.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    assert not module.__package__
+    spec.loader.exec_module(module)
+    assert bn.PluginCommand.registered == []
+
+
+def test_loading_twice_in_one_process_logs_no_false_rejections(random_name):
+    # The Extension Manager copy and a git clone load under different package names.
+    load_root(random_name())
+    load_root(random_name())
+    assert set(bn.Settings.schema) == set(config.SETTINGS_SCHEMA)
+    assert not [message for _level, message in bn.LOG if "was rejected" in message]
+
+
 def test_core_loads_without_binaryninja(random_name, monkeypatch):
     monkeypatch.setitem(sys.modules, "binaryninja", None)
     name = random_name()
@@ -136,7 +164,11 @@ FORBIDDEN_CALLS = {"eval", "exec", "compile", "__import__", "breakpoint", "input
 FORBIDDEN_MODULES = {
     "socket", "subprocess", "urllib", "http", "ftplib", "smtplib", "telnetlib", "requests", "ssl", "asyncio",
     "multiprocessing", "ctypes", "pickle", "marshal", "shelve", "tomllib", "threading", "importlib",
+    "webbrowser", "xmlrpc",
 }  # fmt: skip
+# Called on the os module (a bare attribute-name ban would also catch list.remove).
+DANGEROUS_OS = {"system", "popen", "spawnl", "spawnv", "execv", "execve", "execl", "startfile", "fork", "remove",
+                "unlink"}  # fmt: skip
 
 
 def parse(path: Path) -> ast.Module:
@@ -193,6 +225,8 @@ def test_no_dynamic_code_network_or_processes(path):
             assert node.func.id not in FORBIDDEN_CALLS, f"{path.name} calls {node.func.id}"
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
             assert node.func.attr not in {"system", "popen", "spawn", "startfile"}, f"{path.name}: {node.func.attr}"
+            if isinstance(node.func.value, ast.Name) and node.func.value.id == "os":
+                assert node.func.attr not in DANGEROUS_OS, f"{path.name}:{node.lineno} calls os.{node.func.attr}"
     for level, module in imported_modules(tree):
         if level == 0:
             assert module.split(".")[0] not in FORBIDDEN_MODULES, f"{path.name} imports {module}"
@@ -236,6 +270,12 @@ def test_entry_point_matches_the_required_shape():
     assert first.names[0].name == "register" and first.names[0].asname == "_r"
     assert isinstance(second, ast.Expr) and isinstance(second.value, ast.Call)
     assert isinstance(second.value.func, ast.Name) and second.value.func.id == "_r"
+    # Only a missing binaryninja (or a top-level import without a package) is tolerated; other
+    # import errors re-raise.
+    assert handler.name == "_exc" and len(handler.body) == 1 and isinstance(handler.body[0], ast.If)
+    guard = handler.body[0]
+    assert "__package__" in ast.unparse(guard.test) and "'binaryninja'" in ast.unparse(guard.test)
+    assert len(guard.body) == 1 and isinstance(guard.body[0], ast.Raise) and guard.body[0].exc is None
 
 
 def test_inner_package_init_is_minimal():

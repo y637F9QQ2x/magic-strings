@@ -29,10 +29,11 @@ from .sanitizer import (
     sanitize_name,
     sanitize_qualified_name,
 )
-from .scorer import score_candidate
+from .scorer import MAX_EVIDENCE_STRINGS, score_candidate
 
 __all__ = [
     "CANCEL_CHECK_INTERVAL",
+    "MAX_EVIDENCE",
     "MAX_PAIRS",
     "build_name",
     "classify_all_for_naming",
@@ -43,7 +44,10 @@ __all__ = [
 
 #: Most (function, name) pairs collected in one run; further pairs are dropped.
 MAX_PAIRS = 2_000_000
-#: ``should_cancel`` is polled every this many strings.
+#: Most evidence items kept in one run (over all pairs); further items are dropped. Each pair keeps
+#: at most :data:`.scorer.MAX_EVIDENCE_STRINGS` items, the only ones its score is computed from.
+MAX_EVIDENCE = 4_000_000
+#: ``should_cancel`` is polled every this many strings (and scored pairs).
 CANCEL_CHECK_INTERVAL = 256
 PROGRESS_INTERVAL = 1024
 
@@ -179,12 +183,17 @@ def plan_names(
             known[function.address] = function
 
     evidence: dict[tuple[int, str], list[Evidence]] = {}
+    evidence_total = 0
     scanned = used = 0
+
+    def cancelled() -> NamingPlan:
+        return NamingPlan(
+            strings_total=total, strings_scanned=scanned, strings_used=used, truncated=truncated, cancelled=True
+        )
+
     for index, record in enumerate(ordered):
         if should_cancel is not None and index % CANCEL_CHECK_INTERVAL == 0 and should_cancel():
-            return NamingPlan(
-                strings_total=total, strings_scanned=scanned, strings_used=used, truncated=truncated, cancelled=True
-            )
+            return cancelled()
         if progress is not None and index % PROGRESS_INTERVAL == 0:
             progress(index, len(ordered))
         scanned += 1
@@ -206,10 +215,17 @@ def plan_names(
                 key = (function, name)
                 items = evidence.get(key)
                 if items is None:
-                    if len(evidence) >= MAX_PAIRS:
+                    if len(evidence) >= MAX_PAIRS or evidence_total >= MAX_EVIDENCE:
                         truncated = True
                         continue
                     items = evidence[key] = []
+                elif len(items) >= MAX_EVIDENCE_STRINGS:
+                    # Items arrive by ascending string address and the scorer reads only the
+                    # lowest MAX_EVIDENCE_STRINGS of them: the score does not change.
+                    continue
+                if evidence_total >= MAX_EVIDENCE:
+                    truncated = True
+                    continue
                 if function in named_args:
                     role = ROLE_NAME
                 elif function in expressions:
@@ -234,11 +250,14 @@ def plan_names(
                         full,
                     )
                 )
+                evidence_total += 1
     if progress is not None:
         progress(len(ordered), len(ordered))
 
     candidates: list[Candidate] = []
-    for function, name in sorted(evidence):
+    for position, (function, name) in enumerate(sorted(evidence)):
+        if should_cancel is not None and position % CANCEL_CHECK_INTERVAL == 0 and should_cancel():
+            return cancelled()
         items = evidence[(function, name)]
         score = score_candidate(
             name,
@@ -259,6 +278,8 @@ def plan_names(
         )
         candidates.append(Candidate(function, name, score, tuple(items)))
 
+    if should_cancel is not None and should_cancel():
+        return cancelled()
     candidate_addresses = {candidate.address for candidate in candidates}
     resolution = resolve(
         [(candidate.address, candidate.name, candidate.score) for candidate in candidates],

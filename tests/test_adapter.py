@@ -122,6 +122,22 @@ def test_referencing_functions():
     assert adapter.referencing_functions(bv, 0x403100, 8) == ()
 
 
+def test_referencing_functions_limits_the_core_lookup(monkeypatch):
+    bv = make_view()
+    f1 = bv.create_function(0x401000)
+    bv.add_code_ref(f1.start, 0x401010, 0x403000)
+    seen = []
+    original = bv.get_code_refs
+
+    def spy(addr, length=None, max_items=None):
+        seen.append(max_items)
+        return original(addr, length, max_items)
+
+    monkeypatch.setattr(bv, "get_code_refs", spy)
+    assert adapter.referencing_functions(bv, 0x403000, 8) == (0x401000,)
+    assert seen == [adapter.MAX_CODE_REFS_SCANNED]
+
+
 def test_referencing_functions_survives_api_errors(monkeypatch):
     bv = make_view()
     f1 = bv.create_function(0x401000)
@@ -169,15 +185,19 @@ def test_collect_sample_view():
     bv = sample_view()
     bv.add_string(0x403200, "hello world, nothing to see")
     calls = []
+    limits = []
     original = bv.get_code_refs
 
     def spy(addr, length=None, max_items=None):
         calls.append(addr)
+        limits.append(max_items)
         return original(addr, length, max_items)
 
     bv.get_code_refs = spy  # type: ignore[method-assign]
     progress = []
     data = adapter.collect(bv, OPTIONS, progress=lambda done, total: progress.append((done, total)))
+    # The core is told how many references are wanted, so it does not build all of them first.
+    assert limits and set(limits) == {adapter.MAX_CODE_REFS_SCANNED}
     assert [record.address for record in data.strings] == [S_PARSE, S_READ, 0x403080, S_SHARED]
     read = next(record for record in data.strings if record.address == S_READ)
     assert read.text == "read_block" and read.log_call_functions == (READ,)
@@ -504,6 +524,143 @@ def test_apply_replaces_a_damaged_journal_with_a_warning():
     result = adapter.apply_plan(bv, plan_for(bv))
     assert result.warnings and "damaged" in result.warnings[0]
     assert len(stored_journal(bv).entries) == 2
+    # The damaged journal is not lost: it is kept next to the new one, in the same undo step.
+    assert bv.query_metadata("magic_strings.state.unreadable") == "{broken"
+    assert any("magic_strings.state.unreadable" in warning for warning in result.warnings)
+    bv.undo()
+    assert bv.query_metadata(JOURNAL_METADATA_KEY) == "{broken"
+    assert "magic_strings.state.unreadable" not in bv.metadata
+
+
+def test_apply_refuses_a_journal_written_by_a_newer_version():
+    bv = sample_view()
+    newer = '{"entries":[],"format":"magic-strings-journal","version":2}'
+    bv.store_metadata(JOURNAL_METADATA_KEY, newer)
+    before = bv.metadata
+    result = adapter.apply_plan(bv, plan_for(bv))
+    assert result.error and "newer version of Magic Strings" in result.error and "nothing was renamed" in result.error
+    assert result.applied == [] and names(bv)[PARSE] == "sub_401000" and names(bv)[READ] == "sub_401100"
+    assert bv.metadata == before and bv.query_metadata(JOURNAL_METADATA_KEY) == newer
+    assert bv.transactions == []
+    assert any("Nothing was changed" in line for line in adapter.describe_apply(result))
+
+
+def test_apply_keeps_an_oversized_journal_and_proceeds(monkeypatch):
+    bv = sample_view()
+    old = Journal(tuple(JournalEntry(0x409000 + i * 16, f"sub_{0x409000 + i * 16:x}", f"old_{i}", 0.9, 1, "c" * 2000) for i in range(3)))
+    oversized = dump_journal(old)
+    bv.store_metadata(JOURNAL_METADATA_KEY, oversized)
+    monkeypatch.setattr(journal_module, "MAX_JOURNAL_BYTES", 4096)
+    assert len(oversized) > 4096
+    result = adapter.apply_plan(bv, plan_for(bv))
+    assert result.error is None and len(result.applied) == 2 and result.journal_entries_dropped == 0
+    assert "too large" in result.warnings[0]
+    assert bv.query_metadata(adapter.JOURNAL_BACKUP_KEY) == oversized
+    assert [entry.new_name for entry in stored_journal(bv).entries] == ["parse_header", "read_block"]
+    assert adapter.load_journal(bv)[1] == []
+
+
+def test_apply_refuses_when_an_unreadable_journal_is_already_kept():
+    bv = sample_view()
+    bv.store_metadata(JOURNAL_METADATA_KEY, "{broken")
+    bv.store_metadata(adapter.JOURNAL_BACKUP_KEY, "{older")
+    result = adapter.apply_plan(bv, plan_for(bv))
+    assert result.error and JOURNAL_METADATA_KEY in result.error and adapter.JOURNAL_BACKUP_KEY in result.error
+    assert result.applied == [] and names(bv)[PARSE] == "sub_401000"
+    assert bv.query_metadata(JOURNAL_METADATA_KEY) == "{broken"
+    assert bv.query_metadata(adapter.JOURNAL_BACKUP_KEY) == "{older"
+
+
+def test_apply_refuses_when_the_journal_cannot_be_queried(monkeypatch):
+    bv = sample_view()
+    plan = plan_for(bv)
+    monkeypatch.setattr(bv, "query_metadata", lambda key: (_ for _ in ()).throw(RuntimeError("db closed")))
+    result = adapter.apply_plan(bv, plan)
+    assert result.error and "could not be read" in result.error
+    assert result.applied == [] and names(bv)[PARSE] == "sub_401000" and bv.transactions == []
+
+
+def test_apply_with_a_nearly_full_journal_keeps_it_readable(monkeypatch):
+    bv = sample_view()
+    old = Journal(tuple(JournalEntry(0x409000 + i * 16, f"sub_{0x409000 + i * 16:x}", f"old_{i}", 0.9, 1, "c" * 300) for i in range(8)))
+    bv.store_metadata(JOURNAL_METADATA_KEY, dump_journal(old))
+    monkeypatch.setattr(journal_module, "MAX_JOURNAL_BYTES", len(dump_journal(old)) + 100)
+    result = adapter.apply_plan(bv, plan_for(bv))
+    assert result.error is None and len(result.applied) == 2 and result.journal_entries_dropped > 0
+    journal, warnings = adapter.load_journal(bv)
+    assert warnings == [] and [entry.new_name for entry in journal.entries[-2:]] == ["parse_header", "read_block"]
+    assert journal.entries[:-2] == old.entries[result.journal_entries_dropped :]
+    assert any("oldest entries were dropped" in line for line in adapter.describe_apply(result))
+
+
+def test_the_entry_count_is_stored_next_to_the_journal(monkeypatch):
+    bv = sample_view()
+    adapter.apply_plan(bv, NamingPlan(actions=(RenameAction(PARSE, "first_name", 0.9, "sub_401000"),)))
+    adapter.apply_plan(bv, NamingPlan(actions=(RenameAction(READ, "second_name", 0.9, "sub_401100"),)))
+    assert bv.query_metadata(adapter.JOURNAL_COUNT_KEY) == len(stored_journal(bv).entries) == 2
+    # has_journal answers from the count without copying the journal.
+    queried = []
+    original = bv.query_metadata
+
+    def spy(key):
+        queried.append(key)
+        return original(key)
+
+    monkeypatch.setattr(bv, "query_metadata", spy)
+    assert adapter.has_journal(bv) and queried == [adapter.JOURNAL_COUNT_KEY]
+    monkeypatch.setattr(bv, "query_metadata", original)
+    adapter.revert_journal(bv, {2})
+    assert bv.query_metadata(adapter.JOURNAL_COUNT_KEY) == len(stored_journal(bv).entries) == 1
+    adapter.revert_journal(bv)
+    assert JOURNAL_METADATA_KEY not in bv.metadata and adapter.JOURNAL_COUNT_KEY not in bv.metadata
+    assert not adapter.has_journal(bv)
+
+
+def test_a_journal_without_an_entry_count_is_still_found():
+    bv = sample_view()  # as written by version 1.0.0: the journal key only
+    bv.store_metadata(JOURNAL_METADATA_KEY, dump_journal(Journal((JournalEntry(PARSE, "sub_401000", "x_y", 0.9, 1),))))
+    assert adapter.has_journal(bv)
+    bv.store_metadata(adapter.JOURNAL_COUNT_KEY, 0)  # a count that says nothing falls back to the journal
+    assert adapter.has_journal(bv)
+    bv.remove_metadata(JOURNAL_METADATA_KEY)
+    assert not adapter.has_journal(bv)
+
+
+def test_apply_takes_back_a_rename_that_did_not_take_effect(monkeypatch):
+    bv = sample_view()
+    plan = plan_for(bv)
+    journal_text = dump_journal(Journal((JournalEntry(MAIN, "sub_401200", "x_y", 0.9, 1),)))
+    bv.store_metadata(JOURNAL_METADATA_KEY, journal_text)
+    original = bv.define_user_symbol
+
+    def other_name(sym):  # the core stores a different name than the one asked for
+        original(bn.Symbol(bn.SymbolType.FunctionSymbol, sym.address, sym.name + "_2"))
+
+    monkeypatch.setattr(bv, "define_user_symbol", other_name)
+    result = adapter.apply_plan(bv, plan)
+    assert result.applied == [] and {reason for _a, reason in result.skipped} == {"the new name did not take effect"}
+    assert names(bv)[PARSE] == "sub_401000" and names(bv)[READ] == "sub_401100"
+    assert bv.get_function_at(PARSE).symbol.auto
+    assert bv.query_metadata(JOURNAL_METADATA_KEY) == journal_text
+
+
+def test_apply_takes_back_a_rename_when_a_later_step_fails(monkeypatch):
+    bv = sample_view()
+    plan = plan_for(bv)
+    monkeypatch.setattr(adapter, "JournalEntry", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no entry")))
+    result = adapter.apply_plan(bv, plan, add_comments=False)
+    assert result.applied == [] and {reason for _a, reason in result.skipped} == {"error: no entry"}
+    assert names(bv)[PARSE] == "sub_401000" and bv.get_function_at(PARSE).symbol.auto
+
+
+def test_apply_without_the_old_name_still_needs_a_placeholder_name():
+    bv = sample_view()
+    bv.create_function(0x401600, "CreateFileW")  # an automatic, real name (an export)
+    result = adapter.apply_plan(bv, NamingPlan(actions=(RenameAction(0x401600, "open_config", 0.9),)))
+    assert result.applied == [] and result.skipped[0][1] == "the function already has a name"
+    assert names(bv)[0x401600] == "CreateFileW"
+    unknown = adapter.apply_plan(bv, NamingPlan(actions=(RenameAction(PARSE, "parse_header", 0.9),)))
+    assert [action.address for action in unknown.applied] == [PARSE]
 
 
 def test_apply_nothing():
@@ -842,6 +999,8 @@ def test_apply_keeps_entries_written_by_a_concurrent_run(monkeypatch):
     original = bv.query_metadata
 
     def racing(key):
+        if key != JOURNAL_METADATA_KEY:  # the old key of the first release, the entry count: as stored
+            return original(key)
         answer = next(answers, None)
         if answer is None:
             return original(key)
