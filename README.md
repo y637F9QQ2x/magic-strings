@@ -342,10 +342,12 @@ who developed and shared it:
   references, relates functions to the source files named in strings, and
   renames functions from either. Magic Strings Namer was inspired by it, and
   its name follows that project's.
-* [autoutils](https://github.com/404d/autoutils) by 404d (no license is stated
-  in its repository), a Binary Ninja plugin whose "Discover caller names by
-  call parameters" action renames the callers of a logging function from the
-  name argument they pass to it.
+* [autoutils](https://github.com/404d/autoutils) by 404d (MIT), a Binary Ninja
+  plugin whose "Discover caller names by call parameters" action renames the
+  callers of a logging function from the name argument they pass to it.
+* [logrn](https://github.com/sum-catnip/logrn) by catnip (MIT) is a Binary
+  Ninja plugin that renames the callers of a logging function to the name
+  passed in one of its arguments.
 * Many IDAPython, Ghidra and radare2 scripts shared by reverse engineers
   rename functions from the arguments of logging and assertion calls in the
   same spirit.
