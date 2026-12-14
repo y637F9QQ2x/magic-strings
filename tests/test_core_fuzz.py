@@ -11,8 +11,17 @@ import time
 
 import pytest
 
+from magic_strings.core import classifiers
 from magic_strings.core.bytereader import ByteReader
-from magic_strings.core.classifiers import MAX_INPUT_CHARS, Classification, Kind, classify_string
+from magic_strings.core.callsites import is_function_text
+from magic_strings.core.classifiers import (
+    MAX_INPUT_CHARS,
+    MAX_SIGNATURE_CHARS,
+    Classification,
+    Kind,
+    classify_all,
+    classify_string,
+)
 from magic_strings.core.config import options_from_values
 from magic_strings.core.engine import plan_names
 from magic_strings.core.errors import ParseError
@@ -201,6 +210,14 @@ PATHOLOGICAL = [
     "(" * 2000 + ")" * 2000,
     "a" * 70 + "::" + "b" * 70,
     "x" * MAX_INPUT_CHARS * 4,
+    # Conversion-operator declarator runs that no "(" follows (once exponential backtracking).
+    "Foo::operator int" + "&" * 40 + " x(",
+    "Foo::operator int" + "&" * 490 + " x(",
+    "Foo::operator int" + "&" * 495,
+    "Foo::operator int" + "& " * 240 + "x(",
+    "Foo::operator int" + " &" * 240 + " x(",
+    "Foo::operator x" + "const" * 95 + " y(",
+    "Foo::operator int" + "*&&const" * 60 + " y(",
 ]
 
 
@@ -211,6 +228,89 @@ def test_pathological_inputs_are_fast(index):
     for complete in (True, False):
         check_classification(classify_string(text, complete=complete))
     assert time.perf_counter() - start < 30.0  # generous: catches algorithmic blowups, not runner load
+
+
+# Conversion operators with long declarator runs. Random byte mutation almost never
+# builds a long "&" run, so these are built from tokens on purpose.
+OPERATOR_SCOPES = ["Foo", "ns::Foo", "a::b::Widget", "Foo<int>", "std::vector<T>"]
+OPERATOR_TYPES = ["int", "Bar", "const char", "ns::Bar", "std::string", "volatile int", "T"]
+OPERATOR_TOKENS = ["&", "&&", " ", "\t", "*", "const"]
+OPERATOR_AMPERSANDS = ["&", "&&"]
+OPERATOR_TAILS = ["", " x(", "(", ")", " const", "()", "() const"]
+#: CPU seconds per input (process time, so parallel load does not count).
+OPERATOR_CPU_BOUND = 5.0
+
+
+def operator_text(rng: random.Random) -> str:
+    head = rng.choice(OPERATOR_SCOPES) + "::operator " + rng.choice(OPERATOR_TYPES)
+    tail = rng.choice(OPERATOR_TAILS)
+    tokens = OPERATOR_TOKENS if rng.random() < 0.5 else OPERATOR_AMPERSANDS
+    longest = max(len(token) for token in tokens)
+    budget = rng.randint(0, MAX_SIGNATURE_CHARS - len(head) - len(tail) - longest + 1)
+    run: list[str] = []
+    size = 0
+    while size < budget:
+        token = rng.choice(tokens)
+        run.append(token)
+        size += len(token)
+    return head + "".join(run) + tail
+
+
+def test_fuzz_conversion_operator_runs():
+    rng = random.Random(SEED)
+    # Fewest "&" first: the splits a backtracking loop could try grow with the "&"
+    # count, so a regression trips the CPU bound on a short run instead of hanging.
+    texts = sorted((operator_text(rng) for _ in range(ITERATIONS)), key=lambda text: (text.count("&"), text))
+    longest_run = 0
+    for text in texts:
+        assert len(text) <= MAX_SIGNATURE_CHARS  # reaches the C++ classifier
+        longest_run = max(longest_run, max(len(run) for run in re.split(r"[^&]", text)))
+        start = time.process_time()
+        first = classify_string(text)
+        check_classification(first)
+        assert classify_string(text) == first
+        check_classification(classify_string(text, complete=False))
+        for item in classify_all(text):
+            check_classification(item)
+        assert is_function_text(text) in (True, False)
+        assert time.process_time() - start < OPERATOR_CPU_BOUND, text
+    assert longest_run >= 400  # the generator really produced the dangerous shape
+
+
+# The conversion pattern before the backtracking fix ("&{1,2}" inside the loop), kept
+# as an oracle. It is exponential in the length of a "&" run, so it only sees short runs.
+PREVIOUS_CONVERSION_RE = re.compile(
+    r"((?:(?:const|volatile)[ \t]+)*[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*(?:<[^()<>]{0,80}>)?"
+    r"(?:[ \t]*(?:\*|&{1,2}|const))*)[ \t]*(?=\()"
+)
+CONVERSION_PIECES = ["const", "volatile", " ", "\t", "&", "&&", "*", "Foo", "::", "Bar", "<int>", "<", ">", "(", ")", "x", "1"]
+CONVERSION_HEADS = ["Foo", "const Foo", "volatile const Bar", "ns::Bar", "Foo<int>", "x", "1x", "const", ""]
+CONVERSION_DECLARATORS = ["&", "&&", "*", " ", "\t", "const", "x"]
+CONVERSION_ENDS = ["(", " \t(", "()", "", ")", " x(", "&"]
+MAX_ORACLE_AMPERSANDS = 14
+
+
+def oracle_text(rng: random.Random, structured: bool) -> str:
+    if not structured:
+        return "".join(rng.choice(CONVERSION_PIECES) for _ in range(rng.randint(0, 14)))
+    run = "".join(rng.choice(CONVERSION_DECLARATORS) for _ in range(rng.randint(0, 10)))
+    return rng.choice(CONVERSION_HEADS) + run + rng.choice(CONVERSION_ENDS)
+
+
+def test_conversion_pattern_matches_previous_language():
+    rng = random.Random(SEED)
+    matched = 0
+    for iteration in range(ITERATIONS * 2):
+        text = oracle_text(rng, structured=iteration % 2 == 0)
+        if text.count("&") > MAX_ORACLE_AMPERSANDS:
+            continue
+        new = classifiers._OPERATOR_CONVERSION_RE.match(text)
+        old = PREVIOUS_CONVERSION_RE.match(text)
+        assert (new is None) == (old is None), text
+        if new is not None and old is not None:
+            assert (new.span(), new.span(1), new.group(1)) == (old.span(), old.span(1), old.group(1)), text
+            matched += 1
+    assert matched >= 300  # the comparison covered real matches, not only misses
 
 
 def test_fuzz_sanitizers():

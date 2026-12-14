@@ -768,8 +768,11 @@ OPERATOR_WORDS: tuple[tuple[str, str], ...] = (
 )  # fmt: skip
 _OPERATOR_NEW_RE = re.compile(r"(new|delete)(?:[ \t]*\[\])?(?![A-Za-z0-9_])")
 _OPERATOR_LITERAL_RE = re.compile(r'""[ \t]*' + _ID)
+# The declarator loop takes ONE "&" per iteration: "&{1,2}" let a run of n "&" split
+# into Fibonacci(n) ways, so a failing lookahead backtracked exponentially. "&&" is
+# still captured as two "&" and becomes "rref" in _operator_word.
 _OPERATOR_CONVERSION_RE = re.compile(
-    r"((?:(?:const|volatile)[ \t]+)*" + _ID + r"(?:::" + _ID + r")*(?:<[^()<>]{0,80}>)?(?:[ \t]*(?:\*|&{1,2}|const))*)"
+    r"((?:(?:const|volatile)[ \t]+)*" + _ID + r"(?:::" + _ID + r")*(?:<[^()<>]{0,80}>)?(?:[ \t]*(?:\*|&|const))*)"
     r"[ \t]*(?=\()"
 )
 _DESTRUCTOR_MARK = "__magic_strings_dtor__"

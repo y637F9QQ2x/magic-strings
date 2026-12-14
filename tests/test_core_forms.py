@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from magic_strings.core import classifiers
@@ -90,6 +92,54 @@ CXX_NEGATIVE = [
 def test_cxx_negative(text):
     result = classify_string(text)
     assert result is None or result.kind is not Kind.QUALIFIED_NAME or result.confidence < 0.5
+
+
+CONVERSION_DECLARATORS = [
+    ("Foo::operator int&&() const", "Foo::operator_int_rref"),
+    ("Foo::operator int*&()", "Foo::operator_int_ptr_ref"),
+    ("Foo::operator int&&&()", "Foo::operator_int_rref_ref"),
+    ("Foo::operator const Bar&() const", "Foo::operator_const_Bar_ref"),
+]
+
+
+@pytest.mark.parametrize("text,name", CONVERSION_DECLARATORS)
+def test_conversion_operator_declarators(text, name):
+    # The declarator loop reads one "&" per step; "&&" must still become "rref".
+    assert kind_and_name(text) == (Kind.QUALIFIED_NAME, name)
+    assert [item.extracted_name for item in classify_all(text)][:1] == [name]
+
+
+# A run of "&" that no "(" follows: the former "&{1,2}" declarator loop split a run of
+# n "&" in Fibonacci(n) ways and tried every split (about 40 s at n = 40, effectively
+# forever at n = 490). The n = 40 input goes first so a regression fails after a
+# bounded wait instead of hanging the suite. Every input fits MAX_SIGNATURE_CHARS, so
+# it reaches the C++ classifier.
+OPERATOR_BACKTRACK_INPUTS = [
+    "Foo::operator int" + "&" * 40 + " x(",
+    "Foo::operator int" + "&" * 490 + " x(",
+    "Foo::operator int" + "&" * 495,
+    "Foo::operator int" + "& " * 240 + "x(",
+    "Foo::operator int" + " &" * 240 + " x(",
+    "Foo::operator x" + "const" * 95 + " y(",
+    "Foo::operator int" + "*&&const" * 60 + " y(",
+]
+#: CPU seconds per input (process time, so parallel load does not count); the fixed
+#: pattern needs about a millisecond.
+OPERATOR_CPU_BOUND = 5.0
+
+
+def test_conversion_operator_runs_do_not_backtrack():
+    for text in OPERATOR_BACKTRACK_INPUTS:
+        assert len(text) <= classifiers.MAX_SIGNATURE_CHARS
+        for complete in (True, False):
+            start = time.process_time()
+            result = classify_string(text, complete=complete)
+            assert time.process_time() - start < OPERATOR_CPU_BOUND, text[:40]
+            assert result is None or result.kind is not Kind.QUALIFIED_NAME, text[:40]
+            start = time.process_time()
+            found = classify_all(text, complete=complete)
+            assert time.process_time() - start < OPERATOR_CPU_BOUND, text[:40]
+            assert all(item.kind is not Kind.QUALIFIED_NAME for item in found), text[:40]
 
 
 def test_lambdas_score_lower_than_named_members():
