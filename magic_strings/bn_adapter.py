@@ -587,9 +587,11 @@ def _slice_length(sources: Iterable[Any], target: int, limit: int) -> Optional[i
             continue
         if not isinstance(params, (list, tuple)):
             continue
-        for index, param in enumerate(params[: MAX_CALL_PARAMS - 1]):
+        # Pair each parameter with the one after it; a pointer passed last has no length to pair with.
+        window = params[:MAX_CALL_PARAMS]
+        for param, following in zip(window, window[1:]):
             if _constant_value(param) == target:
-                length = _constant_value(params[index + 1])
+                length = _constant_value(following)
                 if length is not None and 0 < length <= limit:
                     lengths[length] += 1
     if not lengths:

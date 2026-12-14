@@ -92,6 +92,37 @@ def test_utf16_string_blob_is_cut_at_the_slice_length_in_characters():
     assert record_at(data, 0x403000 + 12 * 2).text == "src/main.rs"
 
 
+@pytest.mark.parametrize(
+    "params",
+    [
+        [0x403000],  # puts("...") : the string is the only argument
+        [bn.mlil_const(3), 0x403000],  # log(level, "...") : the string is the last argument
+    ],
+)
+def test_unnamed_string_passed_as_the_last_call_argument_does_not_abort_the_run(params):
+    bv = make_view()
+    function = bv.create_function(F1)
+    bv.create_function(LOGGER, "puts")
+    bv.add_string(0x403000, "Hello world, something went wrong")
+    function.add_call(F1 + 0x10, LOGGER, params)
+    bv.add_code_ref(function.start, F1 + 0x10, 0x403000)
+    assert adapter._slice_length(bv.get_code_refs(0x403000), 0x403000, 100) is None
+    adapter.collect(bv, OPTIONS)
+    plan, _warnings = adapter.build_plan(bv, OPTIONS)
+    assert plan.action_for(F1) is None or plan.action_for(F1).new_name != "Hello world, something went wrong"
+
+
+def test_slice_length_still_pairs_a_pointer_with_the_next_argument_at_the_window_edge():
+    bv = make_view()
+    function = bv.create_function(F1)
+    bv.create_function(LOGGER, "panic_fmt")
+    bv.add_raw_string(0x403000, b"parse_headersrc/main.rs")
+    padding = [bn.mlil_const(0)] * (adapter.MAX_CALL_PARAMS - 2)
+    function.add_call(F1 + 0x10, LOGGER, padding + [0x403000, bn.mlil_const(12)])
+    bv.add_code_ref(function.start, F1 + 0x10, 0x403000)
+    assert adapter._slice_length(bv.get_code_refs(0x403000), 0x403000, 100) == 12
+
+
 def test_read_string_at_and_exact_bytes():
     bv = make_view()
     ascii_ref = bv.add_string(0x403000, "my_parse_header")

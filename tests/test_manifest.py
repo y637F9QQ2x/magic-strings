@@ -98,7 +98,7 @@ def test_values(manifest):
 
 def test_version(manifest):
     assert VERSION_RE.fullmatch(manifest["version"])
-    assert manifest["version"] == "1.0.3" == magic_strings.__version__
+    assert manifest["version"] == "1.0.4" == magic_strings.__version__
 
 
 def test_name_has_no_forbidden_words(manifest):
