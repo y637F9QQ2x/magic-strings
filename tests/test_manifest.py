@@ -129,7 +129,8 @@ def test_project_files():
 
 def test_ci_runs_the_full_matrix_and_release_uses_the_vector35_action():
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    assert "os: [ubuntu-latest, windows-latest, macos-latest]" in ci
+    assert "os: [ubuntu-latest, windows-latest]" in ci
+    assert "macos" not in ci
     assert 'python-version: ["3.10", "3.11", "3.12", "3.13"]' in ci
     assert "python -m coverage run -m pytest tests/ -v" in ci and "python -m coverage report" in ci
     release = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
