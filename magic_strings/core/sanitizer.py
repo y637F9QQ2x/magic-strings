@@ -7,6 +7,7 @@ import unicodedata
 
 __all__ = [
     "C_KEYWORDS",
+    "CXX_KEYWORDS",
     "DEFAULT_NAME_LENGTH",
     "DESTRUCTOR_WORD",
     "DIGIT_PREFIX",
@@ -54,6 +55,24 @@ C_KEYWORDS: frozenset[str] = frozenset(
         # C23 additions
         "alignas", "alignof", "bool", "constexpr", "false", "nullptr", "static_assert", "thread_local", "true",
         "typeof", "typeof_unqual", "_BitInt", "_Decimal128", "_Decimal32", "_Decimal64",
+    }
+)  # fmt: skip
+
+#: Reserved keywords of ISO/IEC 14882:2024 (C++23) [lex.key] that are not C
+#: keywords, plus the alternative tokens of [lex.digraph] (``and``, ``not``,
+#: ...). Contextual identifiers (``final``, ``override``, ``import``,
+#: ``module``) are not reserved and stay valid names. A log prefix or bare
+#: identifier spelled like one of these (``private: ...``, ``wchar_t: ...``)
+#: is C++ syntax, not a function name, so the classifiers do not offer it.
+CXX_KEYWORDS: frozenset[str] = frozenset(
+    {
+        "asm", "catch", "char8_t", "char16_t", "char32_t", "class", "co_await", "co_return", "co_yield",
+        "concept", "consteval", "constinit", "const_cast", "decltype", "delete", "dynamic_cast", "explicit",
+        "export", "friend", "mutable", "namespace", "new", "noexcept", "operator", "private", "protected",
+        "public", "reinterpret_cast", "requires", "static_cast", "template", "this", "throw", "try", "typeid",
+        "typename", "using", "virtual", "wchar_t",
+        # Alternative tokens
+        "and", "and_eq", "bitand", "bitor", "compl", "not", "not_eq", "or", "or_eq", "xor", "xor_eq",
     }
 )  # fmt: skip
 

@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "magic_strings"
 EXPECTED_COMMANDS = {
     "Magic Strings\\Preview function names": "default",
+    "Magic Strings\\Export proposed names to a file": "default",
     "Magic Strings\\Apply function names": "default",
     "Magic Strings\\Apply name to this function": "function",
     "Magic Strings\\Explain names for this function": "function",
@@ -168,7 +169,10 @@ FORBIDDEN_MODULES = {
 }  # fmt: skip
 # Called on the os module (a bare attribute-name ban would also catch list.remove).
 DANGEROUS_OS = {"system", "popen", "spawnl", "spawnv", "execv", "execve", "execl", "startfile", "fork", "remove",
-                "unlink"}  # fmt: skip
+                "unlink", "spawnle", "spawnlp", "spawnlpe", "spawnve", "spawnvp", "spawnvpe", "execle", "execlp",
+                "execlpe", "execvp", "execvpe", "posix_spawn", "posix_spawnp", "forkpty", "kill", "killpg"}  # fmt: skip
+#: Every os.spawn* and os.exec* function, including any not listed above.
+DANGEROUS_OS_PREFIXES = ("spawn", "exec", "posix_spawn")
 
 
 def parse(path: Path) -> ast.Module:
@@ -227,6 +231,9 @@ def test_no_dynamic_code_network_or_processes(path):
             assert node.func.attr not in {"system", "popen", "spawn", "startfile"}, f"{path.name}: {node.func.attr}"
             if isinstance(node.func.value, ast.Name) and node.func.value.id == "os":
                 assert node.func.attr not in DANGEROUS_OS, f"{path.name}:{node.lineno} calls os.{node.func.attr}"
+                assert not node.func.attr.startswith(DANGEROUS_OS_PREFIXES), (
+                    f"{path.name}:{node.lineno} calls os.{node.func.attr}"
+                )
     for level, module in imported_modules(tree):
         if level == 0:
             assert module.split(".")[0] not in FORBIDDEN_MODULES, f"{path.name} imports {module}"
@@ -281,3 +288,13 @@ def test_entry_point_matches_the_required_shape():
 def test_inner_package_init_is_minimal():
     tree = parse(PACKAGE / "__init__.py")
     assert [type(node).__name__ for node in tree.body] == ["Expr", "Assign"]
+
+
+def test_process_call_check_catches_every_spawn_and_exec_variant():
+    names = ["spawnle", "spawnvpe", "execvp", "execlpe", "posix_spawnp", "forkpty", "kill", "spawnfoo", "exec_new"]
+    for name in names:
+        tree = ast.parse(f"import os\nos.{name}('x')\n")
+        call = next(node for node in ast.walk(tree) if isinstance(node, ast.Call))
+        attr = call.func.attr  # type: ignore[attr-defined]
+        assert attr in DANGEROUS_OS or attr.startswith(DANGEROUS_OS_PREFIXES), name
+    assert not "remove_suffix".startswith(DANGEROUS_OS_PREFIXES) and "path" not in DANGEROUS_OS

@@ -167,6 +167,7 @@ class ApiSpec:
 _GLIB_EXPR = ApiSpec(name_args=(3,), expression_args=(4,), file_args=(1,))
 _LIBSTDCXX = ApiSpec(name_args=(2,), expression_args=(3,), file_args=(0,))
 _MSVC_ASSERT = ApiSpec(expression_args=(0,), file_args=(1,))
+_MSVC_INVALID_PARAMETER = ApiSpec(name_args=(1,), expression_args=(0,), file_args=(2,))
 
 #: Known APIs by symbol name (import and thunk decorations removed, Mach-O's extra underscore optional).
 KNOWN_APIS: Mapping[str, ApiSpec] = MappingProxyType(
@@ -212,6 +213,10 @@ KNOWN_APIS: Mapping[str, ApiSpec] = MappingProxyType(
         # MSVC CRT: _CrtDbgReport(type, file, line, module, format, ...)
         "_CrtDbgReport": ApiSpec(file_args=(1,)),
         "_CrtDbgReportW": ApiSpec(file_args=(1,)),
+        # MSVC UCRT (debug): _invalid_parameter(expression, function, file, line, reserved),
+        # _invoke_watson with the same layout (the _VALIDATE_* macros pass __FUNCTIONW__)
+        "_invalid_parameter": _MSVC_INVALID_PARAMETER,
+        "_invoke_watson": _MSVC_INVALID_PARAMETER,
     }
 )
 _IMPORT_PREFIXES = ("__imp_", "_imp_", "imp_", "j_", ".")
@@ -250,8 +255,11 @@ _CONVERSION_RE = re.compile(
     r"(?:\.(?P<prec>\*(?:[1-9][0-9]{0,2}\$)?|[0-9]{1,4}))?(?:hh|h|ll|l|j|z|t|L|q|I64|I32|I|w)?"
     r"(?P<conv>[diouxXeEfFgGaAcCsSpn@%])"
 )
-# After the conversion: "%s:", "%s()", "%s]", "%s>", "%s - ".
-_SLOT_AFTER_RE = re.compile(r"(?:\(\))?[ \t]*(?::(?!:)|\]|>)|\(\)|[ \t]+-{1,2}[ \t]")
+# After the conversion: "%s:", "%s()", "%s]", "%s>", "%s - ", and MSVC's "%s(%d): " / "%hs(%u) "
+# (__FUNCTION__ or __FILE__ followed by __LINE__).
+_SLOT_AFTER_RE = re.compile(
+    r"(?:\(\))?[ \t]*(?::(?!:)|\]|>)|\(\)|[ \t]+-{1,2}[ \t]|\(%(?:d|u|i|ld|lu)\)(?:[ \t]*:(?!:)|[ \t])"
+)
 # Before the conversion: "--> %s", "Entering %s", "in function %s".
 _SLOT_BEFORE_RE = re.compile(
     r"(?:-{1,3}>|<-{1,3}|={1,3}>|<={1,3}|(?i:enter(?:ing|ed)?|leav(?:e|ing)|exit(?:ing|ed)?|in[ \t]+function))"
@@ -263,8 +271,9 @@ def format_name_slots(fmt: object) -> tuple[int, ...]:
     """Argument offsets (0 = first argument after the format) of the ``%s`` that hold a function name.
 
     A ``%s`` within the first characters of the format that is followed by
-    ``:``, ``()``, ``]``, ``>`` or `` - `` (``"%s: bad magic"``,
-    ``"[%s] ..."``), or preceded by an entry/exit marker (``"--> %s"``,
+    ``:``, ``()``, ``]``, ``>``, `` - `` or a line number in parentheses and
+    then ``:`` or a space (``"%s: bad magic"``, ``"[%s] ..."``,
+    ``"%hs(%d): hr=0x%08x"``), or preceded by an entry/exit marker (``"--> %s"``,
     ``"Entering %s"``), is a name slot. ``*`` widths and positional
     arguments (``%2$s``) are taken into account.
     """

@@ -85,7 +85,7 @@ def test_values(manifest):
     assert len(long) >= 100 and "\n## Features\n" in long and "\n## Usage\n" in long
     assert "`Plugins > Magic Strings`" in long and f"`{config.SETTINGS_GROUP}.*`" in long
     for credit in ("IDAMagicStrings by Joxean Koret (AGPL-3.0)", "autoutils by 404d", "no code from either is used",
-                   "not affiliated with or endorsed by"):
+                   "not affiliated with or endorsed by", "logrn by catnip (MIT)", "no code from it is used"):
         assert credit in long, credit
     assert manifest["author"] == "Kazuma Matsumoto"
     assert manifest["dependencies"] == {}

@@ -58,6 +58,7 @@ Magic Strings command runs on the same binary.
 | Command | What it does |
 |---|---|
 | `Magic Strings > Preview function names` | Shows the proposed renames, the candidates that were not used and why, and the recognised logging functions. Changes nothing. |
+| `Magic Strings > Export proposed names to a file` | Asks for a file name, then writes every proposed rename, every candidate that was not used (with its reason) and every recognised logging function to a CSV or JSON file (`.json` gives JSON, anything else CSV). Unlike the reports, the file is not cut at 1000 rows, so it lists everything Apply would rename. Changes nothing. |
 | `Magic Strings > Apply function names` | Asks for confirmation, then renames the functions (one undo step), adds a function comment and a `Magic Strings` tag naming the source string, records the renames in the journal and shows what was renamed and what was skipped. |
 | `Magic Strings > Apply name to this function` | Renames only the selected function, if a name qualifies for it; otherwise says why not. |
 | `Magic Strings > Explain names for this function` | For the selected function: every candidate name, its score, why it was or was not chosen, each supporting string, the recovered signature, the logging functions it calls, and every string it references with the reason it was used or not. |
@@ -84,6 +85,17 @@ When something fails, a message box says so (the log has the details).
   treated as loggers, with the argument that holds the function name or the
   format string.
 * **Rejections by reason**: how many candidates each rule removed.
+
+Each table shows at most 1000 rows and then says how many more were not
+shown; Apply still renames every function in the plan. `Export proposed names
+to a file` writes all rows: CSV with the columns `section` (`rename`,
+`not-renamed` or `logger`), `address`, `current_name`, `name`, `score`,
+`reason`, `detail`, `evidence_address`, `evidence_kind`, `evidence_role` and
+`evidence_text`, or JSON (`"format": "magic-strings-plan"`, `"version": 1`)
+with a summary and the same rows. Text is escaped as in the reports, and a
+CSV cell that a spreadsheet would read as a formula (starting with `=`, `+`,
+`-` or `@`) is prefixed with `'`. The export reuses the plan of the last
+Preview when the settings and functions have not changed.
 
 ### Reasons
 
@@ -148,7 +160,8 @@ number, plain `lambda` otherwise).
 
 Strings that cannot carry a function name are rejected: message labels,
 protocol fields and exception class names (`Error:`, `Usage:`, `Host:`,
-`TypeError:`), URLs, C keywords, placeholder names, upper-case macro-like
+`TypeError:`), URLs, C and C++ keywords (`private: ...`, `wchar_t: ...`; not
+contextual words such as `final` or `override`), placeholder names, upper-case macro-like
 names, random-looking identifiers, expressions in assertion messages
 (`assertion failed: x > 0`, MSVC's `Assertion failed: x, file ...`) and
 structure dumps that only print a value (`HeaderSize: %lu`, `opcode_base: %u`).
@@ -175,12 +188,14 @@ function counts more, and how much depends on its position:
   `__assert_fail(expr, file, line, func)`, `__assert_rtn(func, file, line, expr)`,
   `__assert2` (bionic), `__assert_func` (newlib), `g_assertion_message_expr`,
   `g_return_if_fail_warning`, `qt_assert_x`, `QMessageLogger`,
-  `__glibcxx_assert_fail`, `errfinish` (PostgreSQL) and others gets the full
+  `__glibcxx_assert_fail`, `errfinish` (PostgreSQL), the MSVC debug CRT's
+  `_invalid_parameter(expr, func, file, line, reserved)` and `_invoke_watson`
+  and others gets the full
   name bonus, while the stringified expression is penalised, so
   `__assert_fail("is_ready", "a.c", 9, "parse_header")` names the function
   `parse_header`.
-* An identifier that fills a leading `%s:`, `%s()`, `[%s]` or `--> %s` of a
-  format string passed to the same call counts as the function name, whatever
+* An identifier that fills a leading `%s:`, `%s()`, `[%s]`, `--> %s` or
+  `%hs(%d):` (MSVC's `__FUNCTION__, __LINE__`) of a format string passed to the same call counts as the function name, whatever
   the callee is called (`log(2, "%s: bad magic", "parse_header")`).
 * Logging functions are known by name (`printf`, `syslog`, `NSLog`,
   `OutputDebugString*`, `DbgPrint*`, `printk`, `dev_err`, `netdev_err`,
@@ -317,7 +332,21 @@ and stored the journal under `magicStrings.journal`. Both carry over:
 * Strings referenced by more than `maxRefsPerString` functions are ignored.
 * Data structures are followed one or two pointer levels deep, at most 16
   data references per string.
-* At most 4096 call sites per function and 2,000,000 per run are examined.
+* At most 4096 call sites per function and 2,000,000 per run are examined,
+  and at most 64 arguments per call.
+* Path-sensitive possible values are queried for at most 256 call arguments
+  per function; further non-constant arguments in that function stay unknown.
+* At most 65536 code references per string are examined, and at most 256
+  references into the inside of one string are resolved to their exact target.
+* At most 4,000,000 symbols are collected as reserved names (every rename is
+  still checked against the binary before it is applied).
+* At most 2,000,000 (function, name) candidates and 4,000,000 evidence items
+  are kept per run.
+* The Explain report examines at most 4096 code references of the function.
+* Report tables show at most 1000 rows each, while Apply renames the whole
+  plan; `Export proposed names to a file` writes every row.
+* Most of these limits, when reached, are reported as a warning in the log
+  (and, for Explain, in the report).
 
 ### Safety
 
@@ -398,7 +427,7 @@ installation is found (it is skipped otherwise).
 | `BN_PYTHON_PATH` | `tests/test_api_conformance.py` | The `python` directory of a Binary Ninja installation to compare the fake API with; without it the usual install locations are tried, and the test is skipped when none is found. |
 | `MAGIC_STRINGS_PERF` | `tests/test_core_fuzz.py`, `tests/test_core_fuzz2.py`, `tests/test_core_forms.py`, `tests/test_core_logfuncs.py`, `tests/test_core_models.py` | Set to any non-empty value to also assert the wall-clock and CPU-time budgets of the pathological-input tests; by default those tests run their work and functional checks without comparing elapsed time. |
 
-The suite includes known-answer vectors (C11/C23 keyword lists, UTF-8 and
+The suite includes known-answer vectors (C11/C23 and C++23 keyword lists, UTF-8 and
 UTF-16 encodings worked out by hand from the definitions in RFC 3629 and
 RFC 2781, messages in the assertion formats of glibc, BSD libc, GLib and MSVC,
 the argument layouts of the assertion APIs), seeded fuzzing

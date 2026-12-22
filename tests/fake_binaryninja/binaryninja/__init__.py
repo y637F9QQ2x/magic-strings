@@ -454,6 +454,9 @@ MESSAGE_ANSWERS: list[Any] = []
 #: Test helper: answers returned by the next get_choice_input calls (index or None).
 CHOICE_ANSWERS: list[Optional[int]] = []
 CHOICES: list[tuple[str, str, list[str]]] = []
+#: Test helper: answers returned by the next get_save_filename_input calls (default: None, cancelled).
+SAVE_ANSWERS: list[Any] = []
+SAVE_PROMPTS: list[tuple[str, str, str]] = []
 #: Test helper: what core_ui_enabled() answers.
 UI_ENABLED = [True]
 
@@ -492,8 +495,24 @@ def get_choice_input(prompt: str, title: str, choices: list[str]) -> Optional[in
     return 0
 
 
+def get_save_filename_input(prompt: str, ext: str = "", default_name: str = "") -> Optional[str]:
+    SAVE_PROMPTS.append((prompt, ext, default_name))
+    if SAVE_ANSWERS:
+        answer = SAVE_ANSWERS.pop(0)
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+    return None
+
+
 interaction = types.ModuleType("binaryninja.interaction")
-for _function in (show_plain_text_report, show_markdown_report, show_message_box, get_choice_input):
+for _function in (
+    show_plain_text_report,
+    show_markdown_report,
+    show_message_box,
+    get_choice_input,
+    get_save_filename_input,
+):
     setattr(interaction, _function.__name__, _function)
 sys.modules["binaryninja.interaction"] = interaction
 
@@ -1432,4 +1451,6 @@ def reset_fake_state() -> None:
     MESSAGE_ANSWERS.clear()
     CHOICE_ANSWERS.clear()
     CHOICES.clear()
+    SAVE_ANSWERS.clear()
+    SAVE_PROMPTS.clear()
     UI_ENABLED[0] = True

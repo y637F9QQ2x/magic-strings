@@ -11,6 +11,9 @@ only when ``links=True``).
 
 from __future__ import annotations
 
+import csv
+import io
+import json
 import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -39,16 +42,22 @@ from .resolver import (
 )
 
 __all__ = [
+    "EXPORT_COLUMNS",
+    "EXPORT_FORMAT",
+    "EXPORT_FORMAT_VERSION",
     "LINK_PREFIX",
     "MAX_EXCERPT_CHARS",
     "MAX_REPORT_ROWS",
     "describe_rejection",
     "link_for",
     "md_escape",
+    "plan_export_rows",
     "printable",
     "rejection_meaning",
     "render_apply_report",
     "render_function_report",
+    "render_plan_csv",
+    "render_plan_json",
     "render_plan_report",
     "render_revert_report",
 ]
@@ -677,3 +686,164 @@ def describe_rejection(item: Rejection) -> str:
     if item.winner is not None:
         text += f" ({item.winner:#x})"
     return text
+
+
+# --------------------------------------------------------------------------
+# Plan export (every row, no MAX_REPORT_ROWS cap)
+# --------------------------------------------------------------------------
+
+#: ``format`` field of a JSON export.
+EXPORT_FORMAT = "magic-strings-plan"
+#: ``version`` field of a JSON export; raised when the meaning of a field changes.
+EXPORT_FORMAT_VERSION = 1
+#: Columns of a CSV export, and keys of every row of a JSON export, in order.
+EXPORT_COLUMNS: tuple[str, ...] = (
+    "section",
+    "address",
+    "current_name",
+    "name",
+    "score",
+    "reason",
+    "detail",
+    "evidence_address",
+    "evidence_kind",
+    "evidence_role",
+    "evidence_text",
+)
+#: Characters kept per exported text field (names are at most 256 characters long).
+EXPORT_CELL_CHARS = 2048
+# A spreadsheet treats a cell that starts with one of these as a formula.
+_FORMULA_START = ("=", "+", "-", "@")
+
+
+def _export_text(text: object) -> str:
+    return printable("" if text is None else text, EXPORT_CELL_CHARS)
+
+
+def _export_evidence(item: Optional[Evidence]) -> dict[str, object]:
+    if item is None:
+        return {"evidence_address": "", "evidence_kind": "", "evidence_role": "", "evidence_text": ""}
+    return {
+        "evidence_address": f"{item.string_address:#x}",
+        "evidence_kind": item.kind.value,
+        "evidence_role": item.role or ("log" if item.log_call else ""),
+        "evidence_text": _export_text(item.excerpt),
+    }
+
+
+def plan_export_rows(
+    plan: NamingPlan, *, threshold: Optional[float] = None, current_names: Optional[Mapping[int, str]] = None
+) -> list[dict[str, object]]:
+    """Every row of ``plan`` for an export, with the keys of :data:`EXPORT_COLUMNS`.
+
+    Unlike the reports, nothing is left out: one ``rename`` row per action,
+    one ``not-renamed`` row per rejected candidate (highest scores first,
+    every reason, including those the plan report only counts) and one
+    ``logger`` row per logging function recognised by how it is called.
+    Text is escaped as in the reports (:func:`printable`). ``score`` is a
+    number (None for logger rows); every other value is a string.
+    """
+    names = current_names or {}
+    rows: list[dict[str, object]] = []
+    for action in plan.actions:
+        candidate = plan.candidate(action.address, action.new_name)
+        old = action.old_name if action.old_name is not None else names.get(action.address, "")
+        full = next((item.full_name for item in candidate.evidence if item.full_name), "") if candidate else ""
+        row: dict[str, object] = {
+            "section": "rename",
+            "address": f"{action.address:#x}",
+            "current_name": _export_text(old),
+            "name": _export_text(action.new_name),
+            "score": round(action.score, 4),
+            "reason": "",
+            "detail": f"shortened from {_export_text(full)}" if full else "",
+        }
+        row.update(_export_evidence(candidate.best_evidence if candidate else None))
+        rows.append(row)
+    rejected = sorted(plan.rejected, key=lambda item: (-item.score, item.address is None, item.address or 0, item.name))
+    for item in rejected:
+        current = ""
+        if item.address is not None:
+            current = plan.name_of(item.address) or names.get(item.address, "")
+        candidate = plan.candidate(item.address, item.name) if item.address is not None else None
+        row = {
+            "section": "not-renamed",
+            "address": _hex(item.address) if item.address is not None else "",
+            "current_name": _export_text(current),
+            "name": _export_text(item.name),
+            "score": round(item.score, 4),
+            "reason": item.reason,
+            "detail": _export_text(_reason_text(plan, item, threshold)),
+        }
+        row.update(_export_evidence(candidate.best_evidence if candidate else None))
+        rows.append(row)
+    for logger in plan.inferred_loggers:
+        row = {
+            "section": "logger",
+            "address": f"{logger.address:#x}",
+            "current_name": _export_text(logger.name),
+            "name": "",
+            "score": None,
+            "reason": "",
+            "detail": _export_text(f"{logger.callers} caller(s); {logger.description}"),
+        }
+        row.update(_export_evidence(None))
+        rows.append(row)
+    return rows
+
+
+def _csv_cell(value: object) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, float):
+        return f"{value:.4f}"
+    text = str(value)
+    if text.startswith(_FORMULA_START):
+        return "'" + text
+    return text
+
+
+def render_plan_csv(
+    plan: NamingPlan, *, threshold: Optional[float] = None, current_names: Optional[Mapping[int, str]] = None
+) -> str:
+    """The rows of :func:`plan_export_rows` as CSV text (a header line, then one line per row).
+
+    A text cell that a spreadsheet would read as a formula (starting with
+    ``=``, ``+``, ``-`` or ``@``, such as an Objective-C name ``-[Foo bar:]``)
+    is prefixed with ``'``.
+    """
+    out = io.StringIO()
+    writer = csv.writer(out, lineterminator="\n")
+    writer.writerow(EXPORT_COLUMNS)
+    for row in plan_export_rows(plan, threshold=threshold, current_names=current_names):
+        writer.writerow([_csv_cell(row[column]) for column in EXPORT_COLUMNS])
+    return out.getvalue()
+
+
+def render_plan_json(
+    plan: NamingPlan,
+    *,
+    view_name: str = "",
+    threshold: Optional[float] = None,
+    current_names: Optional[Mapping[int, str]] = None,
+) -> str:
+    """The rows of :func:`plan_export_rows` and a summary as JSON text (ASCII, ends with a newline)."""
+    document = {
+        "format": EXPORT_FORMAT,
+        "version": EXPORT_FORMAT_VERSION,
+        "binary": _export_text(view_name),
+        "threshold": threshold,
+        "summary": {
+            "strings_total": plan.strings_total,
+            "strings_scanned": plan.strings_scanned,
+            "strings_used": plan.strings_used,
+            "candidates": len(plan.candidates),
+            "renames": len(plan.actions),
+            "not_renamed": len(plan.rejected),
+            "inferred_loggers": len(plan.inferred_loggers),
+            "truncated": plan.truncated,
+            "candidates_not_considered": plan.candidates_not_considered,
+        },
+        "rows": plan_export_rows(plan, threshold=threshold, current_names=current_names),
+    }
+    return json.dumps(document, indent=2, ensure_ascii=True) + "\n"

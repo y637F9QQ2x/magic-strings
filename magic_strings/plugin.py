@@ -25,6 +25,8 @@ from .core.report import (
     rejection_meaning,
     render_apply_report,
     render_function_report,
+    render_plan_csv,
+    render_plan_json,
     render_plan_report,
     render_revert_report,
 )
@@ -33,6 +35,7 @@ __all__ = [
     "CMD_APPLY",
     "CMD_APPLY_ONE",
     "CMD_EXPLAIN",
+    "CMD_EXPORT",
     "CMD_PREVIEW",
     "CMD_REVERT",
     "CMD_REVERT_LAST",
@@ -41,6 +44,7 @@ __all__ = [
     "apply_function_name",
     "apply_names",
     "explain_function",
+    "export_plan",
     "preview_names",
     "register",
     "revert_last_names",
@@ -56,6 +60,7 @@ CMD_APPLY_ONE = MENU + "\\Apply name to this function"
 CMD_EXPLAIN = MENU + "\\Explain names for this function"
 CMD_REVERT_LAST = MENU + "\\Restore names from the last apply"
 CMD_REVERT = MENU + "\\Restore all applied names"
+CMD_EXPORT = MENU + "\\Export proposed names to a file"
 TITLE = "Magic Strings"
 
 #: Views with a Magic Strings task running (keyed by :func:`.bn_adapter.view_key`).
@@ -326,6 +331,72 @@ def preview_names(bv: Any) -> Optional[MagicStringsTask]:
     return _start(bv, "preview", work)
 
 
+#: File types offered by the export dialog; a name without a known extension gets ``.csv``.
+EXPORT_FILTER = "CSV files (*.csv);;JSON files (*.json)"
+EXPORT_EXTENSIONS = (".csv", ".json")
+
+
+def _export_path(bv: Any) -> Optional[str]:
+    """Ask for the export file name (UI only); None when there is no UI or the dialog was cancelled."""
+    if not _ui():
+        _log("error", "export: no file name given (call export_plan(bv, path) from a script)")
+        return None
+    default = (adapter.view_name(bv) or "binary") + ".magic_strings.csv"
+    try:
+        answer = interaction.get_save_filename_input("Export the Magic Strings plan to", EXPORT_FILTER, default)
+    except Exception as exc:
+        _log("error", f"export: cannot ask for a file name: {exc}")
+        return None
+    if isinstance(answer, bytes):
+        answer = answer.decode("utf-8", errors="replace")
+    if not isinstance(answer, str) or not answer.strip():
+        return None
+    path = answer.strip()
+    if not path.lower().endswith(EXPORT_EXTENSIONS):
+        path += ".csv"
+    return path
+
+
+def export_plan(bv: Any, path: Optional[str] = None) -> Optional[MagicStringsTask]:
+    """Command: write every row of the plan (not capped like the reports) to a CSV or JSON file.
+
+    ``path`` ending in ``.json`` gives JSON, anything else CSV. Without
+    ``path`` the UI asks for a file name. The plan from the last Preview is
+    reused when nothing changed, so the file shows exactly what Apply would do.
+    """
+    target = path if path is not None else _export_path(bv)
+    if not target:
+        _log("info", "export cancelled; no file was written")
+        return None
+
+    def work(task: MagicStringsTask) -> None:
+        options, plan, source = _plan(bv, task, reuse=True)
+        if plan.cancelled:
+            task.result = None
+            task.note_cancelled("export cancelled; no file was written")
+            return
+        task.set_progress("writing the export")
+        if target.lower().endswith(".json"):
+            text = render_plan_json(plan, view_name=adapter.view_name(bv), threshold=options.threshold)
+        else:
+            text = render_plan_csv(plan, threshold=options.threshold)
+        if task.is_cancelled():
+            task.result = None
+            task.note_cancelled("export cancelled; no file was written")
+            return
+        with open(target, "w", encoding="utf-8", newline="") as handle:
+            handle.write(text)
+        task.result = target
+        rows = len(plan.actions) + len(plan.rejected) + len(plan.inferred_loggers)
+        line = (
+            f"exported {_count(len(plan.actions), 'proposed rename')} and {_count(rows, 'row')} in all to {target}"
+        )
+        _log("info", line + f" ({source})")
+        _message(line[0].upper() + line[1:] + ".")
+
+    return _start(bv, "export", work)
+
+
 def _apply(
     bv: Any,
     task: MagicStringsTask,
@@ -585,6 +656,14 @@ def _idle_for_function(bv: Any, function: Any) -> bool:
 #: ``(kind, name, description, action, is_valid)`` for every command, in menu order.
 COMMANDS: tuple[tuple[str, str, str, Callable[..., Any], Optional[Callable[..., bool]]], ...] = (
     ("view", CMD_PREVIEW, "Show the function names proposed from debug and log strings (changes nothing)", preview_names, _idle),
+    (
+        "view",
+        CMD_EXPORT,
+        "Write every proposed rename, every candidate not used and the recognised logging functions to a CSV or "
+        "JSON file (changes nothing)",
+        export_plan,
+        _idle,
+    ),
     (
         "view",
         CMD_APPLY,

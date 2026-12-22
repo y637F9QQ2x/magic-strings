@@ -43,7 +43,7 @@ from types import MappingProxyType
 from typing import Callable, Optional
 
 from .checks import is_unit_interval
-from .sanitizer import C_KEYWORDS, MAX_COMPONENTS, MAX_NAME_LENGTH, is_objc_method_name, is_placeholder_name
+from .sanitizer import C_KEYWORDS, CXX_KEYWORDS, MAX_COMPONENTS, MAX_NAME_LENGTH, is_objc_method_name, is_placeholder_name
 
 __all__ = [
     "CHAIN_DECAY",
@@ -214,7 +214,7 @@ def name_shape(name: object) -> float:
     """
     if not isinstance(name, str) or not MIN_NAME_LENGTH <= len(name) <= MAX_NAME_LENGTH:
         return 0.0
-    if _IDENT_RE.fullmatch(name) is None or name in C_KEYWORDS or is_placeholder_name(name):
+    if _IDENT_RE.fullmatch(name) is None or name in C_KEYWORDS or name in CXX_KEYWORDS or is_placeholder_name(name):
         return 0.0
     core = name.strip("_")
     if not core or core.lower() in STOPWORDS:
@@ -257,7 +257,9 @@ def name_quality(name: object) -> float:
     if not 2 <= len(parts) <= MAX_COMPONENTS or len(name) > MAX_SIGNATURE_CHARS:
         return 0.0
     last = parts[-1][1:] if parts[-1].startswith("~") else parts[-1]
-    if any(_IDENT_RE.fullmatch(part) is None or part in C_KEYWORDS for part in parts[:-1] + [last]):
+    if any(
+        _IDENT_RE.fullmatch(part) is None or part in C_KEYWORDS or part in CXX_KEYWORDS for part in parts[:-1] + [last]
+    ):
         return 0.0
     quality = 0.5 + 0.5 * name_shape(last)
     if parts[0] in _LIBRARY_NAMESPACES:
@@ -1258,6 +1260,8 @@ def rejection_reason(s: str, *, complete: bool = True) -> str:
             return "cut off at the length limit, so a bare name cannot be trusted"
         if text in C_KEYWORDS:
             return "a C keyword"
+        if text in CXX_KEYWORDS:
+            return "a C++ keyword"
         if is_placeholder_name(text):
             return "an auto-generated placeholder name"
         if text.strip("_").lower() in STOPWORDS:
@@ -1279,6 +1283,8 @@ def rejection_reason(s: str, *, complete: bool = True) -> str:
             return f"a structure dump that only prints a value ({token[:40]}: ...)"
         if is_placeholder_name(token):
             return "the prefix is an auto-generated placeholder name"
+        if token in C_KEYWORDS or token in CXX_KEYWORDS:
+            return f"the prefix ({token[:40]}) is a C or C++ keyword, not a function name"
         if "-" in token or len(token) < MIN_NAME_LENGTH:
             return f"the prefix ({token[:40]}) is not a usable function name"
     lowered_text = text.lower()

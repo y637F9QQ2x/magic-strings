@@ -390,7 +390,10 @@ def _constant_value(expression: Any, budget: Optional[list[int]] = None, depth: 
         if left is not None and right is not None and is_address(left + right):
             return left + right
         return None
-    if budget is not None and budget[0] > 0:
+    if budget is not None and budget[0] <= 0:
+        # The query budget is spent and this value stays unknown: mark the budget as exhausted (-1).
+        budget[0] = -1
+    elif budget is not None:
         budget[0] -= 1
         try:
             possible = expression.possible_values
@@ -415,6 +418,10 @@ class _CallInspector:
         self._sites: dict[int, list[CallSite]] = {}
         #: Functions with more than MAX_CALL_SITES call sites (only the first ones were examined).
         self.capped: list[int] = []
+        #: Functions whose MAX_POSSIBLE_VALUE_QUERIES budget ran out with argument values still unknown.
+        self.value_capped: list[int] = []
+        #: Calls with more than MAX_CALL_PARAMS arguments (only the first ones were examined).
+        self.params_capped: list[int] = []
 
     def callee_names(self, address: int) -> tuple[str, ...]:
         cached = self._names.get(address)
@@ -463,6 +470,8 @@ class _CallInspector:
         params = getattr(instruction, "params", None)
         args: list[Optional[int]] = []
         if isinstance(params, (list, tuple)):
+            if len(params) > MAX_CALL_PARAMS:
+                self.params_capped.append(address)
             for param in params[:MAX_CALL_PARAMS]:
                 try:
                     args.append(_constant_value(param, budget))
@@ -492,6 +501,8 @@ class _CallInspector:
                 continue
             if record is not None:
                 found.append(record)
+        if budget[0] < 0:
+            self.value_capped.append(start)
         self._sites[start] = found
         return found
 
@@ -848,6 +859,17 @@ def collect(
             data.warnings.append(
                 f"only the first {MAX_CALL_SITES} call sites of each function were examined for log calls in "
                 f"{len(inspector.capped)} function(s) (the first at {inspector.capped[0]:#x})"
+            )
+        if inspector.value_capped:
+            data.warnings.append(
+                f"possible-value analysis stopped after {MAX_POSSIBLE_VALUE_QUERIES} queries per function in at "
+                f"least {len(inspector.value_capped)} function(s) (the first at {inspector.value_capped[0]:#x}); "
+                "their remaining non-constant call arguments were not resolved"
+            )
+        if inspector.params_capped:
+            data.warnings.append(
+                f"only the first {MAX_CALL_PARAMS} arguments were examined in {len(inspector.params_capped)} "
+                f"call(s) (the first at {inspector.params_capped[0]:#x})"
             )
         texts = _argument_texts(bv, sites, index, options.max_string_length, big_endian, should_cancel)
         if texts is None:

@@ -27,10 +27,11 @@ def test_register_is_idempotent(registered):
         plugin.CMD_EXPLAIN,
         plugin.CMD_REVERT_LAST,
         plugin.CMD_REVERT,
+        plugin.CMD_EXPORT,
     }
     assert registered[plugin.CMD_EXPLAIN]["kind"] == "function"
     assert registered[plugin.CMD_APPLY_ONE]["kind"] == "function"
-    view_commands = (plugin.CMD_PREVIEW, plugin.CMD_APPLY, plugin.CMD_REVERT_LAST, plugin.CMD_REVERT)
+    view_commands = (plugin.CMD_PREVIEW, plugin.CMD_APPLY, plugin.CMD_REVERT_LAST, plugin.CMD_REVERT, plugin.CMD_EXPORT)
     assert {registered[name]["kind"] for name in view_commands} == {"default"}
     assert set(bn.Settings.schema) == set(config.SETTINGS_SCHEMA)
     assert bn.Settings.groups == {config.SETTINGS_GROUP: config.SETTINGS_GROUP_TITLE}
