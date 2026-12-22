@@ -254,7 +254,9 @@ class NamingPlan:
     they are called (filled in by the adapter); ``function_names`` holds the
     current name of every function that has a candidate. ``renamed`` lists
     the ``(address, new_name)`` renames applied from this plan since it was
-    computed (see :meth:`after_renames`).
+    computed (see :meth:`after_renames`). ``candidates_not_considered`` counts
+    the candidates beyond :data:`.resolver.MAX_CANDIDATES` that the resolver
+    did not examine (``truncated`` is set when it is not zero).
 
     The lookups (:meth:`candidate`, :meth:`action_for`, :meth:`name_of`,
     :meth:`candidates_for`, :meth:`rejections_for`, :meth:`renamed_name`)
@@ -274,6 +276,7 @@ class NamingPlan:
     inferred_loggers: tuple[LoggerInfo, ...] = ()
     function_names: tuple[tuple[int, str], ...] = ()
     renamed: tuple[tuple[int, str], ...] = ()
+    candidates_not_considered: int = 0
 
     def after_renames(self, applied: Iterable[RenameAction]) -> NamingPlan:
         """This plan once the ``applied`` actions (some of its own) took effect.

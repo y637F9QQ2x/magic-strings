@@ -504,6 +504,68 @@ def test_total_call_site_limit(monkeypatch):
     assert any("call sites were examined" in warning for warning in data.warnings)
 
 
+def test_per_function_call_site_limit_is_reported(monkeypatch):
+    bv = make_view()
+    function = bv.create_function(F1)
+    bv.create_function(LOGGER, "log_error")
+    add_ref_string(bv, function, 0x403000, "parse_header: bad magic")
+    function.add_call(F1 + 0x20, LOGGER, [0x403000])
+    function.add_call(F1 + 0x30, LOGGER, [0x403000])
+    assert not any("of each function" in warning for warning in adapter.collect(bv, OPTIONS).warnings)
+    monkeypatch.setattr(adapter, "MAX_CALL_SITES", 1)
+    data = adapter.collect(bv, OPTIONS)
+    assert any(
+        "only the first 1 call sites of each function" in warning and "1 function(s)" in warning and f"{F1:#x}" in warning
+        for warning in data.warnings
+    )
+    plan, warnings = adapter.build_plan(bv, OPTIONS)
+    assert any("of each function" in warning for warning in warnings)
+
+
+def test_interior_reference_limit_is_reported(monkeypatch):
+    bv = make_view()
+    first = bv.create_function(F1)
+    second = bv.create_function(F2)
+    bv.add_string(0x403000, "my_parse_header")
+    bv.add_code_ref(first.start, F1 + 0x10, 0x403003)
+    bv.add_code_ref(second.start, F2 + 0x10, 0x403006)
+    assert not any("inside of a string" in warning for warning in adapter.collect(bv, OPTIONS).warnings)
+    monkeypatch.setattr(adapter, "MAX_INTERIOR_REFS", 1)
+    data = adapter.collect(bv, OPTIONS)
+    assert any(
+        "only the first 1 references into the inside of a string" in warning and "0x403000" in warning
+        for warning in data.warnings
+    )
+
+
+def test_symbol_limit_is_reported(monkeypatch):
+    bv = sample_view()
+    assert len(bv.get_symbols()) > 1
+    quiet: list[str] = []
+    assert adapter.symbol_names(bv, warnings=quiet) and quiet == []
+    monkeypatch.setattr(adapter, "MAX_SYMBOLS", len(bv.get_symbols()))
+    assert adapter.symbol_names(bv, warnings=quiet) and quiet == []  # exactly at the cap: nothing dropped
+    monkeypatch.setattr(adapter, "MAX_SYMBOLS", 1)
+    noted: list[str] = []
+    assert len(adapter.symbol_names(bv, warnings=noted)) >= 1
+    assert len(noted) == 1 and "only the first 1 symbols" in noted[0]
+    assert adapter.symbol_names(bv) is not None  # no list given: nothing to note into
+    data = adapter.collect(bv, OPTIONS)
+    assert any("symbols were collected as reserved names" in warning for warning in data.warnings)
+
+
+def test_candidate_overflow_is_logged_by_the_adapter(monkeypatch):
+    from magic_strings.core import engine, resolver
+
+    monkeypatch.setattr(engine, "MAX_CANDIDATES", 1)
+    monkeypatch.setattr(resolver, "MAX_CANDIDATES", 1)
+    plan, warnings = adapter.build_plan(sample_view(), OPTIONS)
+    assert plan.truncated and plan.candidates_not_considered >= 1
+    assert any(
+        f"at least {plan.candidates_not_considered} candidate(s) were not considered" in warning for warning in warnings
+    )
+
+
 # --------------------------------------------------------------------------
 # Applying, tags and restoring
 # --------------------------------------------------------------------------
@@ -689,6 +751,19 @@ def test_function_strings_explains_every_string():
     disabled = NamingOptions(kinds=frozenset())
     off = {item.address: item for item in adapter.function_strings(bv, function, disabled, plan)}
     assert "disabled in the settings" in off[0x403000].status
+
+
+def test_function_reference_limit_is_reported(monkeypatch):
+    bv, function = explain_view()
+    plan = plan_for(bv)
+    quiet: list[str] = []
+    assert len(adapter.function_strings(bv, function, OPTIONS, plan, warnings=quiet)) == 4 and quiet == []
+    monkeypatch.setattr(adapter, "MAX_FUNCTION_REFS", 1)
+    noted: list[str] = []
+    found = adapter.function_strings(bv, function, OPTIONS, plan, warnings=noted)
+    assert len(found) <= 1
+    assert len(noted) == 1 and "only the first 1 code references" in noted[0]
+    assert adapter.function_strings(bv, function, OPTIONS, plan) == found
 
 
 def test_function_strings_tolerates_failures(monkeypatch):

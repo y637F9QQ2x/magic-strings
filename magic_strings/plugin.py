@@ -541,8 +541,12 @@ def explain_function(bv: Any, function: Any) -> Optional[MagicStringsTask]:
             task.note_cancelled("explain cancelled")
             return
         task.set_progress("examining the function's strings")
-        strings = adapter.function_strings(bv, function, options, plan)
+        limits: list[str] = []
+        strings = adapter.function_strings(bv, function, options, plan, warnings=limits)
         notes = [source] if source.startswith("Used") else []
+        for warning in limits:
+            _log("warn", warning)
+            notes.append("Limit reached: " + warning + ".")
         if not options.detect_log_calls:
             notes.append("Log-call detection is off in the settings (Detect strings passed to log functions).")
         else:

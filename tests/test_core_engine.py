@@ -143,6 +143,33 @@ def test_pair_cap(monkeypatch):
     assert plan.truncated and len(plan.candidates) == 2
 
 
+def test_resolver_candidate_cap_is_surfaced(monkeypatch):
+    from magic_strings.core import resolver
+    from magic_strings.core.report import render_plan_report
+
+    assert engine.MAX_CANDIDATES == resolver.MAX_CANDIDATES
+    # The engine may collect more pairs than the resolver examines.
+    assert engine.MAX_PAIRS > resolver.MAX_CANDIDATES
+    monkeypatch.setattr(engine, "MAX_CANDIDATES", 3)
+    monkeypatch.setattr(resolver, "MAX_CANDIDATES", 3)
+    strings = [StringRecord(0x9000 + i * 16, f"func_{i}: oops", (F1 + i * 0x100,)) for i in range(5)]
+    plan = plan_names(strings, [placeholder(F1 + i * 0x100) for i in range(5)])
+    assert len(plan.candidates) == 5
+    assert plan.candidates_not_considered == 2
+    assert plan.truncated
+    # The highest-address functions were the ones not examined.
+    assert {action.address for action in plan.actions} == {F1, F1 + 0x100, F1 + 0x200}
+    _, text = render_plan_report(plan)
+    assert "At least 2 candidate(s) were not considered" in text
+    assert "Limits were reached" in text
+    assert "Candidates: at least 5" in text
+
+
+def test_no_candidate_overflow_under_the_cap():
+    plan = plan_names([StringRecord(0x9000, "parse_header: bad magic", (F1,))], [placeholder(F1)])
+    assert plan.candidates_not_considered == 0 and not plan.truncated
+
+
 def test_evidence_per_candidate_is_capped_without_changing_the_score():
     strings = [StringRecord(0x10000 + index * 16, "parse_header", (F1,)) for index in range(5000)]
     plan = plan_names(strings, [placeholder(F1)])

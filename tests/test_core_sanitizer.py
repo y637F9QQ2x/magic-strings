@@ -174,6 +174,23 @@ def test_destructor_names(raw, keep, expected):
     assert is_valid_function_name(expected)
 
 
+@pytest.mark.parametrize(
+    "raw,keep,expected",
+    [
+        ("A::B::~@@", True, "A::B"),
+        ("A::B::~@@", False, "A_B"),
+        ("A::B:: ~ ", True, "A::B"),
+        ("A::B::~", False, "A_B"),
+        ("B::~@@", True, "B"),
+    ],
+)
+def test_destructor_with_an_empty_name_is_not_a_destructor(raw, keep, expected):
+    # The "~" belongs to the dropped component: the class must not become a destructor.
+    name = sanitize_qualified_name(raw, keep_scope=keep)
+    assert name == expected
+    assert "~" not in name and "dtor" not in name
+
+
 def test_destructors_keep_their_class_when_shortened():
     cls = "C" * 40
     assert sanitize_qualified_name(f"outer::{cls}::~{cls}", max_length=85) == f"{cls}::~{cls}"

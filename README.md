@@ -396,6 +396,7 @@ installation is found (it is skipped otherwise).
 | Environment variable | Used by | Effect |
 |---|---|---|
 | `BN_PYTHON_PATH` | `tests/test_api_conformance.py` | The `python` directory of a Binary Ninja installation to compare the fake API with; without it the usual install locations are tried, and the test is skipped when none is found. |
+| `MAGIC_STRINGS_PERF` | `tests/test_core_fuzz.py`, `tests/test_core_fuzz2.py`, `tests/test_core_forms.py`, `tests/test_core_logfuncs.py`, `tests/test_core_models.py` | Set to any non-empty value to also assert the wall-clock and CPU-time budgets of the pathological-input tests; by default those tests run their work and functional checks without comparing elapsed time. |
 
 The suite includes known-answer vectors (C11/C23 keyword lists, UTF-8 and
 UTF-16 encodings worked out by hand from the definitions in RFC 3629 and

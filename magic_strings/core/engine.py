@@ -20,7 +20,7 @@ from .models import (
     NamingPlan,
     StringRecord,
 )
-from .resolver import resolve
+from .resolver import MAX_CANDIDATES, resolve
 from .sanitizer import (
     MAX_NAME_LENGTH,
     has_letter,
@@ -281,6 +281,11 @@ def plan_names(
     if should_cancel is not None and should_cancel():
         return cancelled()
     candidate_addresses = {candidate.address for candidate in candidates}
+    # The resolver examines only the first MAX_CANDIDATES candidates (the highest-address
+    # functions come last); the rest are counted so the report can say so.
+    not_considered = max(0, len(candidates) - MAX_CANDIDATES)
+    if not_considered:
+        truncated = True
     resolution = resolve(
         [(candidate.address, candidate.name, candidate.score) for candidate in candidates],
         {address: record.name for address, record in known.items()},
@@ -302,4 +307,5 @@ def plan_names(
         function_names=tuple(
             sorted((address, record.name) for address, record in known.items() if address in candidate_addresses)
         ),
+        candidates_not_considered=not_considered,
     )

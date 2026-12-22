@@ -188,7 +188,11 @@ def sanitize_qualified_name(s: str, *, keep_scope: bool = True, max_length: int 
     destructor = len(parts) > 1 and parts[-1].lstrip().startswith("~")
     if destructor:
         parts[-1] = parts[-1].lstrip()[1:]
-    components = [part for part in (sanitize_name(piece, max_length=limit) for piece in parts) if part]
+    sanitized = [sanitize_name(piece, max_length=limit) for piece in parts]
+    if destructor and not sanitized[-1]:
+        # The destructor's name is dropped: the new last component is its class, not a destructor.
+        destructor = False
+    components = [part for part in sanitized if part]
     if not components:
         return ""
     if len(components) == 1:

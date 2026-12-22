@@ -268,12 +268,19 @@ def _summary(plan: NamingPlan, view_name: str, threshold: Optional[float]) -> li
         parts.append(f"Binary: {printable(view_name, MAX_NAME_CHARS)}")
     if threshold is not None:
         parts.append(f"Threshold: {threshold:.2f}")
+    # Once a limit was reached these counts are lower bounds.
+    bound = "at least " if plan.truncated else ""
     parts.append(
-        f"Strings: {plan.strings_total} found, {plan.strings_scanned} scanned, {plan.strings_used} carry a name"
+        f"Strings: {plan.strings_total} found, {plan.strings_scanned} scanned, {bound}{plan.strings_used} carry a name"
     )
-    parts.append(f"Candidates: {len(plan.candidates)}, renames: {len(plan.actions)}")
+    parts.append(f"Candidates: {bound}{len(plan.candidates)}, renames: {len(plan.actions)}")
     if plan.truncated:
         parts.append("Limits were reached: some strings or candidates were not considered.")
+    if plan.candidates_not_considered:
+        parts.append(
+            f"At least {plan.candidates_not_considered} candidate(s) were not considered for renaming "
+            "(too many candidates in one run)."
+        )
     if plan.cancelled:
         parts.append("The run was cancelled; nothing was renamed.")
     return parts

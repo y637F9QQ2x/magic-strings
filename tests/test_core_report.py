@@ -6,7 +6,7 @@ import pytest
 
 from magic_strings.core.classifiers import Kind
 from magic_strings.core.engine import plan_names
-from magic_strings.core.models import Candidate, Evidence, FunctionRecord, NamingPlan, StringRecord
+from magic_strings.core.models import Candidate, Evidence, FunctionRecord, NamingOptions, NamingPlan, StringRecord
 from magic_strings.core.report import (
     describe_rejection,
     md_escape,
@@ -94,6 +94,19 @@ def test_plan_report_without_renames():
     cancelled = NamingPlan(cancelled=True, truncated=True)
     _, text = render_plan_report(cancelled)
     assert "cancelled" in text and "Limits were reached" in text
+
+
+def test_plan_report_counts_are_lower_bounds_when_truncated():
+    strings = [StringRecord(0x9000 + i, f"func_{i}: oops", (F1 + i,)) for i in range(5)]
+    plan = plan_names(strings, options=NamingOptions(max_strings=3))
+    assert plan.truncated
+    _, text = render_plan_report(plan)
+    assert f"at least {plan.strings_used} carry a name" in text
+    assert f"Candidates: at least {len(plan.candidates)}," in text
+    assert f"renames: {len(plan.actions)}" in text
+    assert "not considered for renaming" not in text
+    _, exact = render_plan_report(plan_names(strings))
+    assert "at least" not in exact and "Candidates: 5," in exact
 
 
 def test_plan_report_row_limit():

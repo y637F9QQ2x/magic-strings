@@ -194,6 +194,18 @@ def test_explain_lists_strings_and_log_calls(registered, monkeypatch):
     assert "Log-call detection is off" in bn.REPORTS[-1]["plaintext"]
 
 
+def test_explain_reports_the_function_reference_limit(registered, monkeypatch):
+    bv = sample_view()
+    run(registered, plugin.CMD_EXPLAIN, bv, bv.get_function_at(PARSE))
+    assert "Limit reached" not in bn.REPORTS[-1]["plaintext"]
+    monkeypatch.setattr(adapter, "MAX_FUNCTION_REFS", 0)
+    run(registered, plugin.CMD_EXPLAIN, bv, bv.get_function_at(PARSE))
+    assert "Limit reached: only the first 0 code references" in bn.REPORTS[-1]["plaintext"]
+    assert any(
+        level == "warn" and "only the first 0 code references" in message for level, message in bn.LOG
+    )
+
+
 def two_runs(registered):
     bv = sample_view()
     run(registered, plugin.CMD_APPLY_ONE, bv, bv.get_function_at(PARSE))

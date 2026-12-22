@@ -320,12 +320,15 @@ def referencing_functions(bv: Any, address: int, limit: int) -> Optional[tuple[i
     return tuple(sorted(found))
 
 
-def _reference_targets(bv: Any, start: int, length: int) -> dict[int, list[Any]]:
+def _reference_targets(
+    bv: Any, start: int, length: int, capped: Optional[list[int]] = None
+) -> dict[int, list[Any]]:
     """Code references into ``[start, start + length)`` grouped by the exact address they point to.
 
     References to the start come from ``get_code_refs(start)``; references
     into the inside of the string (linker tail merging, string blobs) are
-    resolved to their target with ``get_code_refs_from``.
+    resolved to their target with ``get_code_refs_from``. When more than
+    :data:`MAX_INTERIOR_REFS` of them exist, ``start`` is added to ``capped``.
     """
     ranged = _code_refs(bv, start, length) if length > 1 else []
     if length > 1 and not ranged:
@@ -338,6 +341,8 @@ def _reference_targets(bv: Any, start: int, length: int) -> dict[int, list[Any]]
         return targets
     known = {_refs_key(ref) for ref in exact}
     interior = [ref for ref in ranged if _refs_key(ref) not in known]
+    if len(interior) > MAX_INTERIOR_REFS and capped is not None:
+        capped.append(start)
     for ref in interior[:MAX_INTERIOR_REFS]:
         try:
             found = bv.get_code_refs_from(ref.address, ref.function, ref.arch)
@@ -408,6 +413,8 @@ class _CallInspector:
         self._bv = bv
         self._names: dict[int, tuple[str, ...]] = {}
         self._sites: dict[int, list[CallSite]] = {}
+        #: Functions with more than MAX_CALL_SITES call sites (only the first ones were examined).
+        self.capped: list[int] = []
 
     def callee_names(self, address: int) -> tuple[str, ...]:
         cached = self._names.get(address)
@@ -471,7 +478,10 @@ class _CallInspector:
         found: list[CallSite] = []
         try:
             function = self._bv.get_function_at(start)
-            raw = list(itertools.islice(function.call_sites, MAX_CALL_SITES)) if function is not None else []
+            raw = list(itertools.islice(function.call_sites, MAX_CALL_SITES + 1)) if function is not None else []
+            if len(raw) > MAX_CALL_SITES:
+                raw = raw[:MAX_CALL_SITES]
+                self.capped.append(start)
         except Exception:
             function, raw = None, []
         budget = [MAX_POSSIBLE_VALUE_QUERIES]
@@ -539,15 +549,20 @@ def function_record(bv: Any, start: int) -> Optional[FunctionRecord]:
     return FunctionRecord(start, name, auto)
 
 
-def symbol_names(bv: Any, should_cancel: Optional[CancelCallback] = None) -> Optional[frozenset[str]]:
+def symbol_names(
+    bv: Any, should_cancel: Optional[CancelCallback] = None, *, warnings: Optional[list[str]] = None
+) -> Optional[frozenset[str]]:
     """Short and raw names of every symbol in the view (reserved for the resolver).
 
     ``should_cancel()`` is polled every :data:`SYMBOL_CANCEL_INTERVAL`
     symbols; None is returned when it answers true (never without it).
+    When the view has more than :data:`MAX_SYMBOLS` symbols a note is added
+    to ``warnings``.
     """
     names: set[str] = set()
     try:
-        for position, symbol in enumerate(itertools.islice(bv.get_symbols(), MAX_SYMBOLS)):
+        symbols = iter(bv.get_symbols())
+        for position, symbol in enumerate(itertools.islice(symbols, MAX_SYMBOLS)):
             if should_cancel is not None and position % SYMBOL_CANCEL_INTERVAL == 0 and should_cancel():
                 return None
             for attribute in ("short_name", "name"):
@@ -557,6 +572,11 @@ def symbol_names(bv: Any, should_cancel: Optional[CancelCallback] = None) -> Opt
                     continue
                 if isinstance(value, str) and value:
                     names.add(value)
+        if warnings is not None and any(True for _ in itertools.islice(symbols, 1)):
+            warnings.append(
+                f"only the first {MAX_SYMBOLS} symbols were collected as reserved names "
+                "(every rename is still checked against the binary before it is applied)"
+            )
     except Exception:
         pass
     return frozenset(names)
@@ -748,6 +768,7 @@ def collect(
     big_endian = _big_endian(bv)
     limit = options.max_refs_per_string
     pending: list[_Pending] = []
+    interior_capped: list[int] = []
     for position, ref in enumerate(selected):
         if position % CANCEL_INTERVAL == 0:
             if should_cancel is not None and should_cancel():
@@ -769,7 +790,7 @@ def collect(
         if _in_code_section(bv, start):
             continue
         named = classify_for_naming(text, options, complete=complete) is not None
-        targets = _reference_targets(bv, start, length)
+        targets = _reference_targets(bv, start, length, interior_capped)
         for target, sources in sorted(targets.items()):
             target_text, target_complete, target_named = text, complete, named
             if target != start:
@@ -800,6 +821,11 @@ def collect(
             if functions:
                 pending.append(_Pending(start, text, complete, functions, functions, source_location))
     data.strings_scanned = len(selected)
+    if interior_capped:
+        data.warnings.append(
+            f"only the first {MAX_INTERIOR_REFS} references into the inside of a string were resolved for "
+            f"{len(interior_capped)} string(s) (the first at {interior_capped[0]:#x})"
+        )
     if progress is not None:
         progress(len(selected), len(selected))
 
@@ -818,6 +844,11 @@ def collect(
             if len(sites) >= MAX_TOTAL_CALL_SITES:
                 data.warnings.append(f"only the first {MAX_TOTAL_CALL_SITES} call sites were examined")
                 break
+        if inspector.capped:
+            data.warnings.append(
+                f"only the first {MAX_CALL_SITES} call sites of each function were examined for log calls in "
+                f"{len(inspector.capped)} function(s) (the first at {inspector.capped[0]:#x})"
+            )
         texts = _argument_texts(bv, sites, index, options.max_string_length, big_endian, should_cancel)
         if texts is None:
             data.cancelled = True
@@ -857,7 +888,7 @@ def collect(
             records.append(record)
     data.functions = records
     _status(status, "collecting symbol names")
-    reserved = symbol_names(bv, should_cancel=should_cancel)
+    reserved = symbol_names(bv, should_cancel=should_cancel, warnings=data.warnings)
     if reserved is None:
         data.cancelled = True
         return data
@@ -942,6 +973,11 @@ def build_plan(
         truncated=plan.truncated or data.truncated,
         inferred_loggers=data.inferred_loggers,
     )
+    if plan.candidates_not_considered:
+        data.warnings.append(
+            f"at least {plan.candidates_not_considered} candidate(s) were not considered for renaming "
+            "(too many candidates in one run)"
+        )
     return plan, data.warnings
 
 
@@ -957,19 +993,31 @@ def _strings_index(bv: Any) -> _StringIndex:
         return _StringIndex([])
 
 
-def function_strings(bv: Any, function: Any, options: NamingOptions, plan: NamingPlan) -> list[StringDiagnostic]:
+def function_strings(
+    bv: Any, function: Any, options: NamingOptions, plan: NamingPlan, *, warnings: Optional[list[str]] = None
+) -> list[StringDiagnostic]:
     """Every string the function references (directly, or through a data structure) and its fate.
 
     The status says why a string did or did not give a name: its
     classification, a disabled kind, too many referencing functions, or a
-    position beyond the Maximum strings setting.
+    position beyond the Maximum strings setting. When the function has more
+    than :data:`MAX_FUNCTION_REFS` code references a note is added to
+    ``warnings``.
     """
     try:
         start = int(function.start)
         low = int(getattr(function, "lowest_address", start))
         high = int(getattr(function, "highest_address", start))
         targets = bv.get_code_refs_from(low, function, function.arch, max(1, high - low + 1))
-        targets = sorted({t for t in itertools.islice(targets or (), MAX_FUNCTION_REFS) if is_address(t)})
+        raw = list(itertools.islice(targets or (), MAX_FUNCTION_REFS + 1))
+        if len(raw) > MAX_FUNCTION_REFS:
+            raw = raw[:MAX_FUNCTION_REFS]
+            if warnings is not None:
+                warnings.append(
+                    f"only the first {MAX_FUNCTION_REFS} code references of the function were examined; "
+                    "the list of strings may be incomplete"
+                )
+        targets = sorted({t for t in raw if is_address(t)})
     except Exception:
         return []
     index = _strings_index(bv)
