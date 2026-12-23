@@ -255,11 +255,10 @@ _CONVERSION_RE = re.compile(
     r"(?:\.(?P<prec>\*(?:[1-9][0-9]{0,2}\$)?|[0-9]{1,4}))?(?:hh|h|ll|l|j|z|t|L|q|I64|I32|I|w)?"
     r"(?P<conv>[diouxXeEfFgGaAcCsSpn@%])"
 )
-# After the conversion: "%s:", "%s()", "%s]", "%s>", "%s - ", and MSVC's "%s(%d): " / "%hs(%u) "
-# (__FUNCTION__ or __FILE__ followed by __LINE__).
-_SLOT_AFTER_RE = re.compile(
-    r"(?:\(\))?[ \t]*(?::(?!:)|\]|>)|\(\)|[ \t]+-{1,2}[ \t]|\(%(?:d|u|i|ld|lu)\)(?:[ \t]*:(?!:)|[ \t])"
-)
+# After the conversion: "%s:", "%s()", "%s]", "%s>", "%s - ", and MSVC's "%s(%d): " / "%hs(%u) : "
+# (__FUNCTION__ or __FILE__ followed by __LINE__). The colon is required: "%s(%d) failed" is a
+# message about an object and its number, not a name slot.
+_SLOT_AFTER_RE = re.compile(r"(?:\(\))?[ \t]*(?::(?!:)|\]|>)|\(\)|[ \t]+-{1,2}[ \t]|\(%(?:d|u|i|ld|lu)\)[ \t]*:(?!:)")
 # Before the conversion: "--> %s", "Entering %s", "in function %s".
 _SLOT_BEFORE_RE = re.compile(
     r"(?:-{1,3}>|<-{1,3}|={1,3}>|<={1,3}|(?i:enter(?:ing|ed)?|leav(?:e|ing)|exit(?:ing|ed)?|in[ \t]+function))"
@@ -272,7 +271,7 @@ def format_name_slots(fmt: object) -> tuple[int, ...]:
 
     A ``%s`` within the first characters of the format that is followed by
     ``:``, ``()``, ``]``, ``>``, `` - `` or a line number in parentheses and
-    then ``:`` or a space (``"%s: bad magic"``, ``"[%s] ..."``,
+    then ``:`` (``"%s: bad magic"``, ``"[%s] ..."``,
     ``"%hs(%d): hr=0x%08x"``), or preceded by an entry/exit marker (``"--> %s"``,
     ``"Entering %s"``), is a name slot. ``*`` widths and positional
     arguments (``%2$s``) are taken into account.

@@ -160,8 +160,9 @@ number, plain `lambda` otherwise).
 
 Strings that cannot carry a function name are rejected: message labels,
 protocol fields and exception class names (`Error:`, `Usage:`, `Host:`,
-`TypeError:`), URLs, C and C++ keywords (`private: ...`, `wchar_t: ...`; not
-contextual words such as `final` or `override`), placeholder names, upper-case macro-like
+`TypeError:`), URLs, C keywords, C++ syntax words (`private: ...`, `wchar_t: ...`,
+`static_cast: ...`; not words such as `new`, `delete`, `class` or `final`, which can name a
+Rust method or a C function), placeholder names, upper-case macro-like
 names, random-looking identifiers, expressions in assertion messages
 (`assertion failed: x > 0`, MSVC's `Assertion failed: x, file ...`) and
 structure dumps that only print a value (`HeaderSize: %lu`, `opcode_base: %u`).

@@ -8,6 +8,7 @@ import unicodedata
 __all__ = [
     "C_KEYWORDS",
     "CXX_KEYWORDS",
+    "CXX_SYNTAX_PREFIXES",
     "DEFAULT_NAME_LENGTH",
     "DESTRUCTOR_WORD",
     "DIGIT_PREFIX",
@@ -61,9 +62,8 @@ C_KEYWORDS: frozenset[str] = frozenset(
 #: Reserved keywords of ISO/IEC 14882:2024 (C++23) [lex.key] that are not C
 #: keywords, plus the alternative tokens of [lex.digraph] (``and``, ``not``,
 #: ...). Contextual identifiers (``final``, ``override``, ``import``,
-#: ``module``) are not reserved and stay valid names. A log prefix or bare
-#: identifier spelled like one of these (``private: ...``, ``wchar_t: ...``)
-#: is C++ syntax, not a function name, so the classifiers do not offer it.
+#: ``module``) are not reserved. The classifiers refuse only the subset in
+#: :data:`CXX_SYNTAX_PREFIXES`.
 CXX_KEYWORDS: frozenset[str] = frozenset(
     {
         "asm", "catch", "char8_t", "char16_t", "char32_t", "class", "co_await", "co_return", "co_yield",
@@ -71,6 +71,22 @@ CXX_KEYWORDS: frozenset[str] = frozenset(
         "export", "friend", "mutable", "namespace", "new", "noexcept", "operator", "private", "protected",
         "public", "reinterpret_cast", "requires", "static_cast", "template", "this", "throw", "try", "typeid",
         "typename", "using", "virtual", "wchar_t",
+        # Alternative tokens
+        "and", "and_eq", "bitand", "bitor", "compl", "not", "not_eq", "or", "or_eq", "xor", "xor_eq",
+    }
+)  # fmt: skip
+
+#: The part of :data:`CXX_KEYWORDS` that is C++ syntax and never a compiled
+#: function's own name: the access specifiers MSVC's ``__FUNCSIG__`` starts
+#: with (``private: ...``), the character types, the ``*_cast`` operators, the
+#: coroutine keywords and the alternative tokens. Only these are refused as a
+#: bare name or a log prefix. Other C++ keywords stay valid names: ``new``,
+#: ``delete``, ``class``, ``export`` or ``concept`` name Rust methods
+#: (``Builder::new``), C functions and qualified-name components.
+CXX_SYNTAX_PREFIXES: frozenset[str] = frozenset(
+    {
+        "public", "private", "protected", "wchar_t", "char8_t", "char16_t", "char32_t", "const_cast",
+        "dynamic_cast", "reinterpret_cast", "static_cast", "co_await", "co_return", "co_yield",
         # Alternative tokens
         "and", "and_eq", "bitand", "bitor", "compl", "not", "not_eq", "or", "or_eq", "xor", "xor_eq",
     }

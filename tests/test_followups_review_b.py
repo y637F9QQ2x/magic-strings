@@ -30,7 +30,8 @@ from magic_strings.core.report import (
 )
 from magic_strings.core.resolver import REASON_ALREADY_NAMED, REASON_BELOW_THRESHOLD, REASON_CONFLICT, Rejection
 from magic_strings.core.resolver import RenameAction
-from magic_strings.core.sanitizer import C_KEYWORDS, CXX_KEYWORDS, sanitize_name
+from magic_strings.core.classifiers import STOPWORDS
+from magic_strings.core.sanitizer import C_KEYWORDS, CXX_KEYWORDS, CXX_SYNTAX_PREFIXES, sanitize_name
 
 OPTIONS = NamingOptions()
 F1 = 0x401000
@@ -61,21 +62,60 @@ def test_cxx_keyword_table_matches_the_standard():
     assert not CXX_KEYWORDS & frozenset(CONTEXTUAL)
 
 
-@pytest.mark.parametrize("word", sorted(CXX_KEYWORDS))
-def test_cxx_keywords_are_never_names(word):
+#: C++ syntax that is never a compiled function's own name (access specifiers, character types, casts,
+#: coroutine keywords, alternative tokens).
+CXX_SYNTAX = """
+public private protected wchar_t char8_t char16_t char32_t const_cast dynamic_cast reinterpret_cast static_cast
+co_await co_return co_yield
+""".split() + ALTERNATIVE_TOKENS
+
+
+def test_cxx_syntax_prefixes_are_the_narrow_subset():
+    assert CXX_SYNTAX_PREFIXES == frozenset(CXX_SYNTAX)
+    assert CXX_SYNTAX_PREFIXES <= CXX_KEYWORDS
+    assert not CXX_SYNTAX_PREFIXES & C_KEYWORDS
+
+
+@pytest.mark.parametrize("word", sorted(CXX_SYNTAX_PREFIXES))
+def test_cxx_syntax_words_are_never_names(word):
     assert name_shape(word) == 0.0
     assert name_quality(word) == 0.0
-    assert name_quality(f"Foo::{word}") == 0.0
-    assert name_quality(f"{word}::bar_baz") == 0.0
     assert not is_name_like(word)
     assert classify_for_naming(f"{word}: something went wrong") is None
     assert classify_string(word) is None
 
 
+@pytest.mark.parametrize("word", sorted(CXX_KEYWORDS - CXX_SYNTAX_PREFIXES))
+def test_other_cxx_keywords_stay_usable_names(word):
+    # Rust methods (Builder::new), C functions and qualified-name components may be spelled like these.
+    assert name_shape(word) > 0.0 or word.lower() in STOPWORDS
+    assert name_quality(f"Builder::{word}") > 0.0
+    assert name_quality(f"{word}::bar_baz") > 0.0
+
+
+@pytest.mark.parametrize(
+    "text,name",
+    [
+        ("Builder::new", "Builder::new"),
+        ("Foo::delete", "Foo::delete"),
+        ("Box::new: allocation failed", "Box::new"),
+        ("alloc::vec::Vec::new", "alloc::vec::Vec::new"),
+        ("new", "new"),
+        ("int new(void)", "new"),
+        ("export: failed to write", "export"),
+        ("private: struct _GUID __cdecl Foo::id(void)", "Foo::id"),
+    ],
+)
+def test_names_spelled_like_cxx_keywords_are_found(text, name):
+    found = classify_for_naming(text)
+    assert found is not None and found[1] == name, text
+    assert rejection_reason(text) == ""
+
+
 @pytest.mark.parametrize(
     "text,reason",
     [
-        ("namespace", "a C++ keyword"),
+        ("protected", "a C++ keyword"),
         ("dynamic_cast", "a C++ keyword"),
         ("private: something went wrong", "the prefix (private) is a C or C++ keyword, not a function name"),
         ("wchar_t: bad value", "the prefix (wchar_t) is a C or C++ keyword, not a function name"),
@@ -142,10 +182,15 @@ def test_invalid_parameter_call_gives_each_argument_its_role():
     [
         ("%s(%d): bad magic", (0,)),
         ("%hs(%d): hr=0x%08x", (0,)),
-        ("%ws(%u) failed", (0,)),
+        ("%ws(%u): failed", (0,)),
         ("%S(%i): x", (0,)),
         ("%ls(%ld) : x", (0,)),
-        ("%s(%lu) x", (0,)),
+        ("%s(%lu)\t: x", (0,)),
+        # Without a colon "(%d)" is a count or index in a message, not a line number after a name.
+        ("%ws(%u) failed", ()),
+        ("%s(%lu) x", ()),
+        ("%s(%d) failed", ()),
+        ("%s(%u) retries", ()),
         ("%s(%d)x", ()),
         ("%s(%d)", ()),
         ("%s(%x): x", ()),
