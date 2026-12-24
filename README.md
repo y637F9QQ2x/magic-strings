@@ -19,30 +19,28 @@ Ninja build 10601 or later with Python 3 and no other packages.
 
 ## Typical workflow
 
-1. **Preview** (`Plugins > Magic Strings > Preview function names`). Nothing
-   changes. The report lists the proposed renames, the best candidates that
-   were not used and why, and the logging functions that were recognised.
-   Every address in the report is a link: click it to go to the function.
-2. **Apply** (`Plugins > Magic Strings > Apply function names`). If the
-   settings and the functions have not changed since the preview, exactly the
-   previewed renames are applied; otherwise the plan is computed again. You are
-   asked to confirm the number of renames first, and the question says which
-   plan it is: the previewed one, or a new one and why the preview was not
-   reused (settings changed, functions added or removed, an applied rename
-   undone) with the number of renames the preview proposed. The report lists
-   what was renamed and, separately, what was skipped and why.
-3. **Explain** a function that was not named (right-click it,
-   `Magic Strings > Explain names for this function`): every candidate name,
-   its score and evidence, and every string the function references with the
-   reason it did or did not give a name (disabled kind, too many referencing
-   functions, beyond the string limit, a message label, an assertion
-   expression, ...). `Magic Strings > Apply name to this function` renames just
-   that one function. Renaming keeps the plan: the applied rename is taken out
-   of it, so going from function to function (Explain, Apply name, next
-   function) plans the whole binary only once. Undoing a rename, adding or
-   removing functions or changing a setting makes the next command plan again.
-4. **Go back** with Edit > Undo (one step per apply), or later with
-   `Restore names from the last apply` / `Restore all applied names`.
+1. Run `Plugins > Magic Strings > Preview function names` and read the
+   report. Every address in it is a link to the function.
+2. Run `Plugins > Magic Strings > Apply function names`. If the settings and
+   the functions have not changed since the preview, it applies exactly the
+   previewed renames; otherwise it computes the plan again. It asks you to
+   confirm the number of renames first. The question names the plan: the
+   previewed one, or a new one with the reason the preview was not reused
+   (settings changed, functions added or removed, an applied rename undone)
+   and the number of renames the preview proposed. The report lists what was
+   renamed and, separately, what was skipped and why.
+3. For a function that was not named, right-click it and run
+   `Magic Strings > Explain names for this function`. The report gives every
+   string the function references with the reason it did or did not give a
+   name, for example a disabled kind, too many referencing functions, a string
+   beyond the string limit, a message label or an assertion expression.
+   `Magic Strings > Apply name to this function` renames just that function.
+   Renaming keeps the plan: the applied rename is taken out of it, so going
+   from function to function (Explain, Apply name, next function) plans the
+   whole binary only once. Undoing a rename, adding or removing functions or
+   changing a setting makes the next command plan again.
+4. Edit > Undo reverts an apply in one step. Later, `Restore names from the
+   last apply` and `Restore all applied names` put the old names back.
 
 The journal of applied renames (view metadata `magic_strings.state`, versioned
 JSON), the function comments and the tags are stored in the analysis database:
@@ -50,10 +48,10 @@ they persist only once you save the `.bndb`.
 
 ## Commands
 
-All commands are under **Plugins > Magic Strings** (the function commands also
-in the function's context menu). The heavy ones run as cancellable background
-tasks with progress in the status bar; a command is unavailable while another
-Magic Strings command runs on the same binary.
+All commands are under `Plugins > Magic Strings`; the function commands are
+also in the function's context menu. The heavy ones run as cancellable
+background tasks with progress in the status bar; a command is unavailable
+while another Magic Strings command runs on the same binary.
 
 | Command | What it does |
 |---|---|
@@ -75,16 +73,12 @@ When something fails, a message box says so (the log has the details).
 
 ## Reports
 
-* **Renames**: address, current name, new name, score and the best evidence.
-* **Not renamed**: the best candidates that were not used, highest scores
-  first, with the function's current name and the reason spelled out (for a
-  conflict or a tie, which function won the name; for competing names, the
-  rival name). Candidates for functions that already have a real name are only
-  counted, since such functions are never renamed.
-* **Logging functions recognised by how they are called**: unnamed functions
-  treated as loggers, with the argument that holds the function name or the
-  format string.
-* **Rejections by reason**: how many candidates each rule removed.
+| Section | Contents |
+|---|---|
+| Renames | Address, current name, new name, score and the best evidence. |
+| Not renamed | The best candidates that were not used, highest scores first, with the function's current name and the reason spelled out (for a conflict or a tie, which function won the name; for competing names, the rival name). Candidates for functions that already have a real name are only counted, since such functions are never renamed. |
+| Logging functions recognised by how they are called | Unnamed functions treated as loggers, with the argument that holds the function name or the format string. |
+| Rejections by reason | How many candidates each rule removed. |
 
 Each table shows at most 1000 rows and then says how many more were not
 shown; Apply still renames every function in the plan. `Export proposed names
@@ -191,13 +185,13 @@ function counts more, and how much depends on its position:
   `g_return_if_fail_warning`, `qt_assert_x`, `QMessageLogger`,
   `__glibcxx_assert_fail`, `errfinish` (PostgreSQL), the MSVC debug CRT's
   `_invalid_parameter(expr, func, file, line, reserved)` and `_invoke_watson`
-  and others gets the full
-  name bonus, while the stringified expression is penalised, so
-  `__assert_fail("is_ready", "a.c", 9, "parse_header")` names the function
-  `parse_header`.
+  and others gets the full name bonus, while the stringified expression is
+  penalised, so `__assert_fail("is_ready", "a.c", 9, "parse_header")` names
+  the function `parse_header`.
 * An identifier that fills a leading `%s:`, `%s()`, `[%s]`, `--> %s` or
-  `%hs(%d):` (MSVC's `__FUNCTION__, __LINE__`) of a format string passed to the same call counts as the function name, whatever
-  the callee is called (`log(2, "%s: bad magic", "parse_header")`).
+  `%hs(%d):` (MSVC's `__FUNCTION__, __LINE__`) of a format string passed to
+  the same call counts as the function name, whatever the callee is called
+  (`log(2, "%s: bad magic", "parse_header")`).
 * Logging functions are known by name (`printf`, `syslog`, `NSLog`,
   `OutputDebugString*`, `DbgPrint*`, `printk`, `dev_err`, `netdev_err`,
   `g_log`, `luaL_error`, `qCritical`, `__android_log_print`, `av_log`, ...,
@@ -313,11 +307,11 @@ The first release used the keys `magicStrings.*` (same names after the dot)
 and stored the journal under `magicStrings.journal`. Both carry over:
 
 * Each setting lists its old key in its `aliases` property, which Binary
-  Ninja's settings schema defines for deprecated setting keys (Binary Ninja's
-  own renamed settings use it the same way), so values saved under the old
-  keys keep applying, and Binary Ninja saves them under the new keys the next
-  time it writes its settings file. If only the old key is registered (a copy
-  of the first release loaded at the same time), that key is read instead.
+  Ninja's settings schema defines for deprecated setting keys. Values saved
+  under the old keys keep applying, and Binary Ninja saves them under the new
+  keys the next time it writes its settings file. If only the old key is
+  registered (a copy of the first release loaded at the same time), that key
+  is read instead.
 * A journal stored under `magicStrings.journal` is still found by the Restore
   commands. The next Apply or Restore writes it to `magic_strings.state` and
   removes the old key in the same undo step.
@@ -349,7 +343,7 @@ and stored the journal under `magicStrings.journal`. Both carry over:
 * Most of these limits, when reached, are reported as a warning in the log
   (and, for Explain, in the report).
 
-### Safety
+## Safety
 
 * All string content shown in reports is escaped, so a crafted string cannot
   inject Markdown links, images or HTML into the report window; the only links
@@ -358,7 +352,9 @@ and stored the journal under `magicStrings.journal`. Both carry over:
   bounds-checked and size-capped and raise only their own `ParseError` on bad
   input; the classifiers use bounded, linear-time patterns and look at most at
   the first 4096 characters of a string.
-* No network access, no subprocesses, no telemetry.
+* The plugin imports only the Python standard library and the Binary Ninja
+  API, and none of the standard network or process modules (`socket`, `ssl`,
+  `urllib`, `http`, `subprocess`). It sends no telemetry.
 
 ## Prior art
 
@@ -418,10 +414,12 @@ python -m coverage run -m pytest tests/ -v
 python -m coverage report
 ```
 
-The tests run against a fake Binary Ninja API (`tests/fake_binaryninja`); no
-Binary Ninja installation is needed. `tests/test_api_conformance.py` checks the
-fake's signatures and enum values against the real Python bindings when an
-installation is found (it is skipped otherwise).
+The tests run against a fake Binary Ninja API (`tests/fake_binaryninja`), so
+no Binary Ninja installation is needed, and the adapter is exercised only
+through that fake: these tests do not run it in a live Binary Ninja.
+`tests/test_api_conformance.py` checks the fake's signatures and enum values
+against the real Python bindings when an installation is found (it is skipped
+otherwise).
 
 | Environment variable | Used by | Effect |
 |---|---|---|
@@ -435,9 +433,6 @@ the argument layouts of the assertion APIs), seeded fuzzing
 (`random.Random(42)`, 2000+ iterations per parser) and journal round trips.
 Every test input is written for this suite or generated by the tests; no
 third-party data is bundled.
-
-The extension has not been tested against a live Binary Ninja instance by this
-test suite; the adapter is exercised only through the fake API.
 
 ## License
 
