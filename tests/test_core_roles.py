@@ -1,4 +1,4 @@
-"""Engine, scorer, models, settings and log-matcher behaviour added with call roles and data references."""
+"""Engine, scorer, models, settings and log-matcher behaviour for call roles and data references."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ def renames(plan: NamingPlan) -> dict[int, str]:
 
 
 # --------------------------------------------------------------------------
-# The examples from the audit
+# Name slots, assertion expressions, log roles and data references
 # --------------------------------------------------------------------------
 
 

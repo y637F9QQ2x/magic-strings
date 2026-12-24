@@ -67,7 +67,7 @@ def test_sprintf_value_argument_is_not_a_name():
     analysis = analyze_calls(sites, TEXTS)
     assert analysis.role(F1, CONFIG) == ROLE_VALUE
     assert analysis.role(F1, FMT_PATH) == ROLE_LOG
-    # The audit's example: it used to be renamed config_file at 0.72.
+    # Regression: this string used to name the function config_file at 0.72.
     record = StringRecord(CONFIG, "config_file", (F1,), format_value_functions=(F1,))
     plan = plan_names([record], [placeholder(F1)])
     assert plan.actions == ()

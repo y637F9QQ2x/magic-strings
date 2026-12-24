@@ -1,4 +1,4 @@
-"""The memoized call-site analysis gives the same answers as the straightforward version it replaced.
+"""The memoized call-site analysis gives the same answers as an unmemoized reference implementation.
 
 The reference below is the earlier implementation of ``_Texts``, ``_func_slot``,
 ``_infer`` and ``analyze_calls``, kept verbatim except for its names.

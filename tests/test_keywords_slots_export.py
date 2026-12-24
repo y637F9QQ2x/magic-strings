@@ -1,4 +1,4 @@
-"""Reviewed follow-ups: C++ keywords as names, the MSVC invalid-parameter APIs, ``%s(%d):`` name slots,
+"""C++ keywords as names, the MSVC invalid-parameter APIs, ``%s(%d):`` name slots,
 the possible-value and argument caps as warnings, and the plan export (core renderers and command)."""
 
 from __future__ import annotations

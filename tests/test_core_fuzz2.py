@@ -1,4 +1,4 @@
-"""Seeded fuzzing of the classifier forms, call-site analysis and diagnostics added later (random.Random(42))."""
+"""Seeded fuzzing of the classifier forms, call-site analysis and diagnostics (random.Random(42))."""
 
 from __future__ import annotations
 

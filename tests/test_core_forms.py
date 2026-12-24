@@ -1,4 +1,4 @@
-"""The string forms added for C++ special members, more log prefixes, Objective-C and Swift."""
+"""String forms for C++ special members, further log prefixes, Objective-C and Swift."""
 
 from __future__ import annotations
 
