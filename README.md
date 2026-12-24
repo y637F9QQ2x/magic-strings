@@ -307,9 +307,9 @@ The first release used the keys `magicStrings.*` (same names after the dot)
 and stored the journal under `magicStrings.journal`. Both carry over:
 
 * Each setting lists its old key in its `aliases` property, which Binary
-  Ninja's settings schema defines for deprecated setting keys. Values saved
-  under the old keys keep applying, and Binary Ninja saves them under the new
-  keys the next time it writes its settings file. If only the old key is
+  Ninja's settings schema defines for deprecated setting keys, so values saved
+  under the old keys keep applying. Binary Ninja saves them under the new keys
+  the next time it writes its settings file. If only the old key is
   registered (a copy of the first release loaded at the same time), that key
   is read instead.
 * A journal stored under `magicStrings.journal` is still found by the Restore
@@ -415,8 +415,8 @@ python -m coverage report
 ```
 
 The tests run against a fake Binary Ninja API (`tests/fake_binaryninja`), so
-no Binary Ninja installation is needed, and the adapter is exercised only
-through that fake: these tests do not run it in a live Binary Ninja.
+no Binary Ninja installation is needed; the adapter is exercised only through
+that fake, never in a live Binary Ninja.
 `tests/test_api_conformance.py` checks the fake's signatures and enum values
 against the real Python bindings when an installation is found (it is skipped
 otherwise).
