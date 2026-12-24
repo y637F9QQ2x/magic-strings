@@ -18,8 +18,8 @@ from magic_strings.core.textdecode import (
 # (one, two, three and four byte sequences).
 UTF8_VECTORS = [
     ("41 C3 A9 E2 82 AC F0 9D 84 9E", "Aé€\U0001d11e"),
-    ("D0 96 C3 9F", "Жß"),
-    ("E5 90 8D", "名"),
+    ("D0 96 C3 9F", "\u0416ß"),
+    ("E5 90 8D", "\u540d"),
     ("EF BB BF E2 82 AC", "€"),  # with a byte order mark, which is dropped
 ]
 
@@ -78,8 +78,8 @@ def test_invalid_data_raises_in_strict_mode(raw, encoding):
 
 
 def test_replace_mode_never_raises_for_bad_data():
-    assert decode_c_string(b"caf\xc3", "utf-8", strict=False).text == "caf�"
-    assert decode_c_string(b"\x80abc", "ascii", strict=False).text == "�abc"
+    assert decode_c_string(b"caf\xc3", "utf-8", strict=False).text == "caf\ufffd"
+    assert decode_c_string(b"\x80abc", "ascii", strict=False).text == "\ufffdabc"
     assert decode_c_string(b"\x41\x00\x42", "utf-16-le", strict=False) == DecodedString("A", False, False)
 
 
@@ -88,9 +88,9 @@ def test_max_chars_cuts_and_marks_incomplete():
     assert decode_c_string(b"abc", "ascii", max_chars=3) == DecodedString("abc", False, True)
     assert decode_c_string(b"abc\x00", "ascii", max_chars=3) == DecodedString("abc", True, True)
     # Cutting inside a multi-byte sequence is not an error.
-    raw = "日本語".encode("utf-8")
+    raw = "\u65e5\u672c\u8a9e".encode("utf-8")
     result = decode_c_string(raw, "utf-8", max_chars=1)
-    assert result.text == "日" and not result.complete
+    assert result.text == "\u65e5" and not result.complete
     assert decode_c_string(("x" * 100).encode("utf-16-le"), "utf-16-le", max_chars=10).text == "x" * 10
 
 
@@ -141,7 +141,7 @@ def test_guess_utf16_encoding():
     assert guess_utf16_encoding("hello".encode("utf-16-be")) == "utf-16-be"
     assert guess_utf16_encoding(b"") == "utf-16-le"
     assert guess_utf16_encoding(b"", big_endian=True) == "utf-16-be"
-    assert guess_utf16_encoding("日本".encode("utf-16-be"), big_endian=True) == "utf-16-be"
+    assert guess_utf16_encoding("\u65e5\u672c".encode("utf-16-be"), big_endian=True) == "utf-16-be"
     assert guess_utf16_encoding(memoryview(b"h\x00i\x00")) == "utf-16-le"
 
 

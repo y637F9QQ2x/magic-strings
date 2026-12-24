@@ -162,7 +162,7 @@ def decode_c_string(
         text = decoder.decode(body, final=not cut_by_limit)
     except UnicodeDecodeError as exc:
         raise ParseError(f"invalid {enc} data at byte {exc.start}: {exc.reason}") from None
-    if enc in _BOM_ENCODINGS and text.startswith("﻿"):
+    if enc in _BOM_ENCODINGS and text.startswith("\ufeff"):
         text = text[1:]
     complete = not cut_by_limit and not partial_tail
     if len(text) > limit:

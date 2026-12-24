@@ -48,7 +48,7 @@ def test_known_answer_serialization():
         (
             ENTRY,
             JournalEntry(0x0, "sub_0", "Net::Socket::connect", 1.0, 2),
-            JournalEntry((1 << 64) - 1, "日本 \"quoted\" \\ name\n", "x_y", 0.0, 3, "line1\nline2\t\"q\""),
+            JournalEntry((1 << 64) - 1, "\u65e5\u672c \"quoted\" \\ name\n", "x_y", 0.0, 3, "line1\nline2\t\"q\""),
             JournalEntry(0x10, "o" * 1024, "a" * 64, 1, 2**31 - 1, "c" * 4096),
         ),
     ],
@@ -238,8 +238,8 @@ def test_journal_type_checks():
 
 
 def cjk_entry(index: int, chars: int = 1000) -> JournalEntry:
-    # Each CJK character takes six bytes in the ASCII-only dump ("日").
-    return JournalEntry(0x400000 + index * 16, f"sub_{0x400000 + index * 16:x}", f"name_{index}", 0.5, 1, "日" * chars)
+    # Each CJK character takes six bytes in the ASCII-only dump (U+65E5 is written as \u65e5).
+    return JournalEntry(0x400000 + index * 16, f"sub_{0x400000 + index * 16:x}", f"name_{index}", 0.5, 1, "\u65e5" * chars)
 
 
 def test_with_entries_keeps_the_journal_readable_with_non_ascii_comments():

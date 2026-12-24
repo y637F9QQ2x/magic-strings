@@ -30,11 +30,11 @@ F1, F2 = 0x1000, 0x2000
         ("back\\slash", "back\\\\slash"),
         ("nul\x00", "nul\\x00"),
         ("esc\x1b[31m", "esc\\x1b[31m"),
-        ("rtl‮evil", "rtl\\u202eevil"),
-        ("line sep", "line\\u2028sep"),
-        ("nb sp", "nb\\xa0sp"),
+        ("rtl\u202eevil", "rtl\\u202eevil"),
+        ("line\u2028sep", "line\\u2028sep"),
+        ("nb\u00a0sp", "nb\\xa0sp"),
         ("private\U000f0000", "private\\U000f0000"),
-        ("café 日本", "café 日本"),
+        ("café \u65e5\u672c", "café \u65e5\u672c"),
         (42, "42"),
     ],
 )
